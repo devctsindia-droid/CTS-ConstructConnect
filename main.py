@@ -100,6 +100,13 @@ def ensure_employment_schema():
                 UNIQUE(job_id,candidate_id)
             )
         """)
+        # These tables are used through the FastAPI server, not directly from
+        # the Supabase Data API. RLS keeps anonymous/API-key access closed.
+        c.execute("ALTER TABLE job_posts ENABLE ROW LEVEL SECURITY")
+        c.execute("ALTER TABLE job_applications ENABLE ROW LEVEL SECURITY")
+        c.execute("CREATE INDEX IF NOT EXISTS job_posts_public_search_idx ON job_posts(status,verified,expires_at)")
+        c.execute("CREATE INDEX IF NOT EXISTS job_applications_candidate_idx ON job_applications(candidate_id,created DESC)")
+        c.execute("CREATE INDEX IF NOT EXISTS job_applications_job_idx ON job_applications(job_id,created DESC)")
 ensure_employment_schema()
 
 def seed_verified_jobs():
