@@ -68,47 +68,6 @@ def reset_admin_password():
             c.execute("UPDATE users SET password_hash=%s WHERE id=%s AND role='admin'",(pwdhash(password),u["id"]))
 reset_admin_password()
 
-def ensure_employment_schema():
-    with conn() as c:
-        c.execute("""
-            CREATE TABLE IF NOT EXISTS job_posts(
-                id BIGSERIAL PRIMARY KEY,
-                company TEXT NOT NULL,
-                title TEXT NOT NULL,
-                role TEXT NOT NULL,
-                city TEXT NOT NULL DEFAULT '',
-                state_region TEXT NOT NULL DEFAULT '',
-                experience TEXT NOT NULL DEFAULT '',
-                vacancies INTEGER NOT NULL DEFAULT 1 CHECK(vacancies > 0),
-                description TEXT NOT NULL DEFAULT '',
-                source_name TEXT NOT NULL,
-                source_url TEXT NOT NULL UNIQUE,
-                status TEXT NOT NULL DEFAULT 'open',
-                verified BOOLEAN NOT NULL DEFAULT FALSE,
-                expires_at BIGINT NOT NULL DEFAULT 0,
-                created BIGINT NOT NULL
-            )
-        """)
-        c.execute("""
-            CREATE TABLE IF NOT EXISTS job_applications(
-                id BIGSERIAL PRIMARY KEY,
-                job_id BIGINT NOT NULL REFERENCES job_posts(id) ON DELETE CASCADE,
-                candidate_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                status TEXT NOT NULL DEFAULT 'applied',
-                consent_at BIGINT NOT NULL,
-                created BIGINT NOT NULL,
-                UNIQUE(job_id,candidate_id)
-            )
-        """)
-        # These tables are used through the FastAPI server, not directly from
-        # the Supabase Data API. RLS keeps anonymous/API-key access closed.
-        c.execute("ALTER TABLE job_posts ENABLE ROW LEVEL SECURITY")
-        c.execute("ALTER TABLE job_applications ENABLE ROW LEVEL SECURITY")
-        c.execute("CREATE INDEX IF NOT EXISTS job_posts_public_search_idx ON job_posts(status,verified,expires_at)")
-        c.execute("CREATE INDEX IF NOT EXISTS job_applications_candidate_idx ON job_applications(candidate_id,created DESC)")
-        c.execute("CREATE INDEX IF NOT EXISTS job_applications_job_idx ON job_applications(job_id,created DESC)")
-ensure_employment_schema()
-
 def seed_verified_jobs():
     seed_path=BASE/"data"/"verified_jobs_seed_2026-11-28.json"
     if not seed_path.exists(): return
