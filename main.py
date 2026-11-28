@@ -67,6 +67,64 @@ def reset_admin_password():
         if not checkpwd(password,u["password_hash"]):
             c.execute("UPDATE users SET password_hash=%s WHERE id=%s AND role='admin'",(pwdhash(password),u["id"]))
 reset_admin_password()
+
+def ensure_employment_schema():
+    with conn() as c:
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS job_posts(
+                id BIGSERIAL PRIMARY KEY,
+                company TEXT NOT NULL,
+                title TEXT NOT NULL,
+                role TEXT NOT NULL,
+                city TEXT NOT NULL DEFAULT '',
+                state_region TEXT NOT NULL DEFAULT '',
+                experience TEXT NOT NULL DEFAULT '',
+                vacancies INTEGER NOT NULL DEFAULT 1 CHECK(vacancies > 0),
+                description TEXT NOT NULL DEFAULT '',
+                source_name TEXT NOT NULL,
+                source_url TEXT NOT NULL UNIQUE,
+                status TEXT NOT NULL DEFAULT 'open',
+                verified BOOLEAN NOT NULL DEFAULT FALSE,
+                expires_at BIGINT NOT NULL DEFAULT 0,
+                created BIGINT NOT NULL
+            )
+        """)
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS job_applications(
+                id BIGSERIAL PRIMARY KEY,
+                job_id BIGINT NOT NULL REFERENCES job_posts(id) ON DELETE CASCADE,
+                candidate_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                status TEXT NOT NULL DEFAULT 'applied',
+                consent_at BIGINT NOT NULL,
+                created BIGINT NOT NULL,
+                UNIQUE(job_id,candidate_id)
+            )
+        """)
+        # These tables are used through the FastAPI server, not directly from
+        # the Supabase Data API. RLS keeps anonymous/API-key access closed.
+        c.execute("ALTER TABLE job_posts ENABLE ROW LEVEL SECURITY")
+        c.execute("ALTER TABLE job_applications ENABLE ROW LEVEL SECURITY")
+        c.execute("CREATE INDEX IF NOT EXISTS job_posts_public_search_idx ON job_posts(status,verified,expires_at)")
+        c.execute("CREATE INDEX IF NOT EXISTS job_applications_candidate_idx ON job_applications(candidate_id,created DESC)")
+        c.execute("CREATE INDEX IF NOT EXISTS job_applications_job_idx ON job_applications(job_id,created DESC)")
+ensure_employment_schema()
+
+def seed_verified_jobs():
+    seed_path=BASE/"data"/"verified_jobs_seed_2026-11-28.json"
+    if not seed_path.exists(): return
+    items=json.loads(seed_path.read_text(encoding="utf-8"))
+    with conn() as c:
+        for d in items:
+            c.execute("""
+                INSERT INTO job_posts(company,title,role,city,state_region,experience,vacancies,
+                                      description,source_name,source_url,status,verified,expires_at,created)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'open',TRUE,0,%s)
+                ON CONFLICT(source_url) DO NOTHING
+            """,(d["company"],d["title"],d["role"],d.get("city",""),d.get("state_region",""),
+                 d.get("experience",""),d.get("vacancies",1),d.get("description",""),
+                 d["source_name"],d["source_url"],int(time.time())))
+seed_verified_jobs()
+
 class Register(BaseModel):
     name:str=Field(min_length=2,max_length=100)
     email:str=Field(min_length=5,max_length=180)
@@ -93,6 +151,24 @@ class QuickRegister(BaseModel):
     role:str
     city:str=Field(min_length=2,max_length=90)
     category:str=Field(default="",max_length=80)
+
+class JobPostIn(BaseModel):
+    company:str=Field(min_length=2,max_length=180)
+    title:str=Field(min_length=2,max_length=180)
+    role:str=Field(min_length=2,max_length=120)
+    city:str=Field(default="",max_length=90)
+    state_region:str=Field(default="",max_length=100)
+    experience:str=Field(default="",max_length=100)
+    vacancies:int=Field(default=1,ge=1,le=10000)
+    description:str=Field(default="",max_length=3000)
+    source_name:str=Field(min_length=2,max_length=120)
+    source_url:str=Field(min_length=8,max_length=600)
+    expires_at:int=Field(default=0,ge=0)
+
+class JobApplyIn(BaseModel):
+    phone:str=Field(min_length=7,max_length=20)
+    consent:bool=False
+
 class Login(BaseModel):
     email:str;password:str
 class Requirement(BaseModel):
@@ -519,6 +595,128 @@ function updateRoleFields(){{
   else{{catlabel.textContent='Position You Are Hiring For';cat.innerHTML=jobOptions;}}
 }}
 role.onchange=updateRoleFields;updateRoleFields(); f.onsubmit=async e=>{{e.preventDefault();msg.textContent='Registering...';try{{let r;if(role.value==='job_seeker'){{const fd=new FormData(f);fd.delete('role');r=await fetch('/api/job-seeker-register',{{method:'POST',body:fd}});}}else{{const d=Object.fromEntries(new FormData(f));delete d.resume;r=await fetch('/api/quick-register',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(d)}});}}const t=await r.text();let j;try{{j=JSON.parse(t)}}catch{{throw Error('Registration service is temporarily unavailable. Please call CTS: +91 9880137241')}}if(!r.ok)throw Error(j.detail||'Please try again');msg.style.color='#147a3d';msg.textContent='✓ '+j.message;f.reset();updateRoleFields();}}catch(x){{msg.style.color='#b3261e';msg.textContent=x.message;}}}};
+</script></body></html>""")
+
+
+@app.get("/api/jobs")
+def public_jobs(role:str="",city:str="",state_region:str=""):
+    now=int(time.time())
+    with conn() as c:
+        rows=[dict(x) for x in c.execute("""
+            SELECT id,company,title,role,city,state_region,experience,vacancies,
+                   description,source_name,source_url,expires_at,created
+            FROM job_posts
+            WHERE status='open' AND verified=TRUE AND (expires_at=0 OR expires_at>%s)
+            ORDER BY id DESC LIMIT 300
+        """,(now,))]
+    def ok(x):
+        return (not role or role.casefold() in (x["role"]+" "+x["title"]).casefold()) and \
+               (not city or city.casefold() in x["city"].casefold()) and \
+               (not state_region or state_region.casefold() in x["state_region"].casefold())
+    return [x for x in rows if ok(x)]
+
+@app.post("/api/jobs/{job_id}/apply")
+def apply_for_job(job_id:int,d:JobApplyIn):
+    if not d.consent:
+        raise HTTPException(400,"Consent is required to share your profile and résumé with this employer")
+    phone="".join(ch for ch in d.phone if ch.isdigit())
+    if len(phone)<7 or len(phone)>15:
+        raise HTTPException(400,"Enter the mobile number used for RMX registration")
+    now=int(time.time())
+    with conn() as c:
+        job=c.execute("SELECT id FROM job_posts WHERE id=%s AND status='open' AND verified=TRUE AND (expires_at=0 OR expires_at>%s)",(job_id,now)).fetchone()
+        if not job: raise HTTPException(404,"This vacancy is no longer available")
+        candidate=c.execute("SELECT id FROM users WHERE phone=%s AND role='job_seeker' ORDER BY id LIMIT 1",(phone,)).fetchone()
+        if not candidate:
+            raise HTTPException(404,"Register as Looking for Job and upload your résumé before applying")
+        has_resume=c.execute("SELECT 1 FROM job_resumes WHERE user_id=%s",(candidate["id"],)).fetchone()
+        if not has_resume:
+            raise HTTPException(400,"Please upload your résumé before applying")
+        try:
+            c.execute("INSERT INTO job_applications(job_id,candidate_id,status,consent_at,created) VALUES(%s,%s,'applied',%s,%s)",(job_id,candidate["id"],now,now))
+        except psycopg.IntegrityError:
+            raise HTTPException(409,"You have already applied for this vacancy")
+    return {"ok":True,"message":"Application submitted. RMX will update you if the employer shortlists your profile."}
+
+@app.post("/api/admin/jobs")
+def admin_create_job(d:JobPostIn,request:Request):
+    role(request,"admin")
+    source=d.source_url.strip()
+    if not source.lower().startswith(("https://","http://")):
+        raise HTTPException(400,"Enter the official public vacancy source URL")
+    if "linkedin.com/in/" in source.lower():
+        raise HTTPException(400,"Personal LinkedIn profiles cannot be used as vacancy sources")
+    with conn() as c:
+        try:
+            item=c.execute("""
+                INSERT INTO job_posts(company,title,role,city,state_region,experience,vacancies,
+                                      description,source_name,source_url,status,verified,expires_at,created)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'open',TRUE,%s,%s) RETURNING id
+            """,(d.company.strip(),d.title.strip(),d.role.strip(),d.city.strip(),d.state_region.strip(),
+                 d.experience.strip(),d.vacancies,d.description.strip(),d.source_name.strip(),source,
+                 d.expires_at,int(time.time()))).fetchone()
+        except psycopg.IntegrityError:
+            raise HTTPException(409,"This vacancy source is already listed")
+    return {"ok":True,"id":item["id"],"message":"Verified vacancy published"}
+
+@app.get("/api/admin/jobs")
+def admin_jobs(request:Request):
+    role(request,"admin")
+    with conn() as c:
+        return [dict(x) for x in c.execute("""
+            SELECT j.*,COUNT(a.id) applicant_count
+            FROM job_posts j LEFT JOIN job_applications a ON a.job_id=j.id
+            GROUP BY j.id ORDER BY j.id DESC LIMIT 500
+        """)]
+
+@app.get("/api/admin/job-applications")
+def admin_job_applications(request:Request):
+    role(request,"admin")
+    with conn() as c:
+        return [dict(x) for x in c.execute("""
+            SELECT a.id,a.status,a.created,j.company,j.title,
+                   u.id candidate_id,u.name,u.phone,u.city,u.category,
+                   EXISTS(SELECT 1 FROM job_resumes r WHERE r.user_id=u.id) has_resume
+            FROM job_applications a
+            JOIN job_posts j ON j.id=a.job_id
+            JOIN users u ON u.id=a.candidate_id
+            ORDER BY a.id DESC LIMIT 1000
+        """)]
+
+@app.patch("/api/admin/job-applications/{application_id}/{new_status}")
+def admin_update_application(application_id:int,new_status:str,request:Request):
+    role(request,"admin")
+    allowed={"applied","viewed","shortlisted","interview","selected","rejected"}
+    if new_status not in allowed: raise HTTPException(400,"Invalid application status")
+    with conn() as c:
+        item=c.execute("UPDATE job_applications SET status=%s WHERE id=%s RETURNING id",(new_status,application_id)).fetchone()
+    if not item: raise HTTPException(404,"Application not found")
+    return {"ok":True,"status":new_status}
+
+@app.get("/jobs",response_class=HTMLResponse)
+def jobs_page():
+    return HTMLResponse("""<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RMX Construction Jobs</title><style>
+body{margin:0;background:#071827;color:#13202b;font-family:Arial,sans-serif}main{max-width:900px;margin:auto;padding:20px}
+header{color:white;text-align:center;padding:12px}.panel,.job{background:white;border-radius:16px;padding:18px;margin:14px 0;box-shadow:0 8px 25px #0004}
+.filters{display:grid;grid-template-columns:2fr 1fr 1fr auto;gap:8px}input,button{box-sizing:border-box;padding:12px;border:1px solid #bac4ce;border-radius:10px;font-size:15px}
+button{background:#ef6c00;color:white;border:0;font-weight:800}.meta{color:#56616b}.source{font-size:13px}.apply{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.apply input{flex:1;min-width:200px}
+@media(max-width:650px){.filters{grid-template-columns:1fr}.apply{display:block}.apply input,.apply button{width:100%;margin-top:8px}}
+</style></head><body><main><header><h1>RMX Construction Jobs</h1><p>Verified public vacancies with original source links</p></header>
+<div class="panel filters"><input id="role" placeholder="Job role or skill"><input id="city" placeholder="City"><input id="state" placeholder="State"><button onclick="loadJobs()">SEARCH</button></div>
+<div id="msg" style="color:white;text-align:center"></div><div id="jobs"></div></main><script>
+const esc=s=>String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function loadJobs(){
+ const q=new URLSearchParams({role:role.value,city:city.value,state_region:state.value});
+ const r=await fetch('/api/jobs?'+q);const list=await r.json();jobs.innerHTML='';
+ msg.textContent=list.length?list.length+' verified vacancies':'No matching verified vacancies found';
+ for(const j of list){const d=document.createElement('div');d.className='job';
+ d.innerHTML='<h2>'+esc(j.title)+'</h2><h3>'+esc(j.company)+'</h3><p class="meta">'+esc(j.city)+' '+esc(j.state_region)+' · '+esc(j.experience)+' · '+esc(j.vacancies)+' opening(s)</p><p>'+esc(j.description)+'</p><p class="source">Source: <a target="_blank" rel="noopener noreferrer" href="'+encodeURI(j.source_url)+'">'+esc(j.source_name)+'</a></p><div class="apply"><input inputmode="tel" placeholder="Registered mobile number"><label><input type="checkbox" style="width:auto"> Consent to share my profile and résumé</label><button>APPLY</button></div>';
+ const a=d.querySelector('.apply'),p=a.querySelector('input[placeholder]'),c=a.querySelector('input[type=checkbox]'),b=a.querySelector('button');
+ b.onclick=async()=>{b.disabled=true;try{const x=await fetch('/api/jobs/'+j.id+'/apply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({phone:p.value,consent:c.checked})});const y=await x.json();alert(y.message||y.detail||'Please try again')}finally{b.disabled=false}};
+ jobs.appendChild(d)}
+}
+loadJobs();
 </script></body></html>""")
 
 # Keep old bookmarks and shared front-end links working on mobile.
