@@ -102,6 +102,22 @@ def ensure_employment_schema():
         """)
 ensure_employment_schema()
 
+def seed_verified_jobs():
+    seed_path=BASE/"data"/"verified_jobs_seed_2026-11-28.json"
+    if not seed_path.exists(): return
+    items=json.loads(seed_path.read_text(encoding="utf-8"))
+    with conn() as c:
+        for d in items:
+            c.execute("""
+                INSERT INTO job_posts(company,title,role,city,state_region,experience,vacancies,
+                                      description,source_name,source_url,status,verified,expires_at,created)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'open',TRUE,0,%s)
+                ON CONFLICT(source_url) DO NOTHING
+            """,(d["company"],d["title"],d["role"],d.get("city",""),d.get("state_region",""),
+                 d.get("experience",""),d.get("vacancies",1),d.get("description",""),
+                 d["source_name"],d["source_url"],int(time.time())))
+seed_verified_jobs()
+
 class Register(BaseModel):
     name:str=Field(min_length=2,max_length=100)
     email:str=Field(min_length=5,max_length=180)
