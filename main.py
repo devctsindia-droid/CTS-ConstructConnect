@@ -17,7 +17,11 @@ DATABASE_URL=os.environ.get("DATABASE_URL","")
 SECRET=os.environ.get("CTS_SECRET","development-only-secret-change-me")
 RAZORPAY_KEY_ID=os.environ.get("RAZORPAY_KEY_ID","")
 RAZORPAY_KEY_SECRET=os.environ.get("RAZORPAY_KEY_SECRET","")
-MEMBERSHIP_AMOUNT_PAISE=2000000
+MEMBERSHIP_PLANS={
+    "starter":{"name":"Starter Visibility","amount_paise":99900,"days":30,"description":"30-day verified supplier listing"},
+    "growth":{"name":"Growth Promotion","amount_paise":299900,"days":90,"description":"90-day verified listing and promotion access"},
+    "annual":{"name":"Annual Partner","amount_paise":999900,"days":365,"description":"12-month verified supplier membership"},
+}
 SUPPLIER_TRIAL_SECONDS=30*86400
 app=FastAPI(title="CTS ConstructConnect")
 app.add_middleware(GZipMiddleware, minimum_size=500)
@@ -151,6 +155,8 @@ class PaymentVerify(BaseModel):
     razorpay_order_id:str
     razorpay_payment_id:str
     razorpay_signature:str
+class PaymentOrderIn(BaseModel):
+    plan_id:str=Field(default="starter",max_length=30)
 class PublicListingIn(BaseModel):
     name:str=Field(min_length=2,max_length=180)
     phone:str=Field(default="",max_length=30)
@@ -450,23 +456,25 @@ def ads(city:str=""):
 @app.get("/api/membership")
 def membership(request:Request):
     u=me(request)
-    return {"plan":"Verified Supplier Annual","amount_paise":MEMBERSHIP_AMOUNT_PAISE,"currency":"INR","membership_until":u["membership_until"],"configured":bool(RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET)}
+    return {"plans":[{"id":k,**v} for k,v in MEMBERSHIP_PLANS.items()],"currency":"INR","membership_until":u["membership_until"],"configured":bool(RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET)}
 
 @app.post("/api/payments/order")
-def payment_order(request:Request):
+def payment_order(d:PaymentOrderIn,request:Request):
     u=role(request,"supplier")
+    plan=MEMBERSHIP_PLANS.get(d.plan_id)
+    if not plan: raise HTTPException(400,"Choose a valid supplier plan")
     if not RAZORPAY_KEY_ID or not RAZORPAY_KEY_SECRET:
         raise HTTPException(503,"Payment gateway setup is being completed")
-    receipt=f"cts-{u['id']}-{int(time.time())}"
+    receipt=f"cts-{d.plan_id}-{u['id']}-{int(time.time())}"
     try:
-        response=requests.post("https://api.razorpay.com/v1/orders",auth=(RAZORPAY_KEY_ID,RAZORPAY_KEY_SECRET),json={"amount":MEMBERSHIP_AMOUNT_PAISE,"currency":"INR","receipt":receipt},timeout=15)
+        response=requests.post("https://api.razorpay.com/v1/orders",auth=(RAZORPAY_KEY_ID,RAZORPAY_KEY_SECRET),json={"amount":plan["amount_paise"],"currency":"INR","receipt":receipt,"notes":{"plan_id":d.plan_id,"supplier_id":str(u["id"])}},timeout=15)
         response.raise_for_status()
         order=response.json()
     except Exception:
         raise HTTPException(502,"Unable to create payment order")
     with conn() as c:
-        c.execute("INSERT INTO payments(user_id,provider_order_id,amount_paise,currency,status,created) VALUES(%s,%s,%s,%s,%s,%s)",(u["id"],order["id"],MEMBERSHIP_AMOUNT_PAISE,"INR","created",int(time.time())))
-    return {"key":RAZORPAY_KEY_ID,"order_id":order["id"],"amount":MEMBERSHIP_AMOUNT_PAISE,"currency":"INR","name":"CTS ConstructConnect","description":"Verified Supplier Annual Membership","prefill":{"name":u["name"],"email":u["email"],"contact":u["phone"]}}
+        c.execute("INSERT INTO payments(user_id,provider_order_id,amount_paise,currency,status,created) VALUES(%s,%s,%s,%s,%s,%s)",(u["id"],order["id"],plan["amount_paise"],"INR","created",int(time.time())))
+    return {"key":RAZORPAY_KEY_ID,"order_id":order["id"],"amount":plan["amount_paise"],"currency":"INR","name":"CTS ConstructConnect","description":plan["name"]+" — "+plan["description"],"prefill":{"name":u["name"],"email":u["email"],"contact":u["phone"]}}
 
 @app.post("/api/payments/verify")
 def payment_verify(d:PaymentVerify,request:Request):
@@ -478,12 +486,14 @@ def payment_verify(d:PaymentVerify,request:Request):
         raise HTTPException(400,"Payment verification failed")
     now=int(time.time())
     with conn() as c:
-        payment=c.execute("SELECT id,status FROM payments WHERE provider_order_id=%s AND user_id=%s",(d.razorpay_order_id,u["id"])).fetchone()
+        payment=c.execute("SELECT id,status,amount_paise FROM payments WHERE provider_order_id=%s AND user_id=%s",(d.razorpay_order_id,u["id"])).fetchone()
         if not payment: raise HTTPException(404,"Payment order not found")
         if payment["status"]!="paid":
+            plan=next((p for p in MEMBERSHIP_PLANS.values() if p["amount_paise"]==payment["amount_paise"]),None)
+            if not plan: raise HTTPException(400,"Payment amount does not match an active plan")
             c.execute("UPDATE payments SET provider_payment_id=%s,status='paid',paid_at=%s WHERE id=%s",(d.razorpay_payment_id,now,payment["id"]))
-            c.execute("UPDATE users SET membership_until=GREATEST(membership_until,%s)+%s WHERE id=%s",(now,365*86400,u["id"]))
-    return {"ok":True,"message":"Payment verified. Annual supplier membership is active."}
+            c.execute("UPDATE users SET membership_until=GREATEST(membership_until,%s)+%s WHERE id=%s",(now,plan["days"]*86400,u["id"]))
+    return {"ok":True,"message":"Payment verified. Your supplier plan is active."}
 
 @app.get("/api/admin")
 def admin(request:Request):
