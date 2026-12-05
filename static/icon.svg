@@ -1,1 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192"><rect width="192" height="192" rx="36" fill="#102b45"/><path d="M32 120 96 50l64 70" fill="none" stroke="#ff9e38" stroke-width="14" stroke-linecap="round"/><text x="96" y="153" fill="white" font-family="Arial" font-size="39" font-weight="bold" text-anchor="middle">RMX</text></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" role="img" aria-label="RMX Connect">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#102b45"/>
+      <stop offset="1" stop-color="#164e63"/>
+    </linearGradient>
+  </defs>
+  <rect width="192" height="192" rx="38" fill="url(#bg)"/>
+  <path d="M30 88 96 25l66 63" fill="none" stroke="#ff9e38" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M48 79v52h96V79" fill="none" stroke="#ffffff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" opacity=".96"/>
+  <text x="96" y="112" fill="#ffffff" font-family="Arial,Helvetica,sans-serif" font-size="37" font-weight="900" text-anchor="middle">RMX</text>
+  <rect x="49" y="126" width="94" height="25" rx="12.5" fill="#ff9e38"/>
+  <text x="96" y="144" fill="#102b45" font-family="Arial,Helvetica,sans-serif" font-size="15" font-weight="900" letter-spacing="1.2" text-anchor="middle">CONNECT</text>
+</svg>
