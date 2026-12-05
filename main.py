@@ -23,7 +23,7 @@ MEMBERSHIP_PLANS={
     "annual":{"name":"Annual Partner","amount_paise":999900,"days":365,"description":"12-month verified supplier membership"},
 }
 SUPPLIER_TRIAL_SECONDS=30*86400
-app=FastAPI(title="CTS ConstructConnect")
+app=FastAPI(title="RMX ConstructConnect")
 app.add_middleware(GZipMiddleware, minimum_size=500)
 app.add_middleware(SessionMiddleware,secret_key=SECRET,https_only=os.environ.get("CTS_HTTPS","0")=="1",same_site="lax",max_age=86400*7)
 app.mount("/static",StaticFiles(directory=BASE/"static"),name="static")
@@ -56,7 +56,7 @@ def init():
         email=os.environ.get("CTS_ADMIN_EMAIL","").strip().lower()
         password=os.environ.get("CTS_ADMIN_PASSWORD","")
         if email and password and len(password)>=12 and not c.execute("SELECT 1 FROM users WHERE email=%s",(email,)).fetchone():
-            c.execute("INSERT INTO users(email,name,role,password_hash,approved,created) VALUES(%s,%s,%s,%s,1,%s)",(email,"CTS Administrator","admin",pwdhash(password),int(time.time())))
+            c.execute("INSERT INTO users(email,name,role,password_hash,approved,created) VALUES(%s,%s,%s,%s,1,%s)",(email,"RMX Administrator","admin",pwdhash(password),int(time.time())))
 init()
 def reset_admin_password():
     # Recovery is controlled by the operator's private Render environment.
@@ -196,8 +196,8 @@ def supplier_access(u):
     return bool(u["approved"] or u["membership_until"]>int(time.time()))
 def requirement_out(row):
     out=dict(row)
-    out["enquiry_no"]=f"CTS-REQ-{out['id']:06d}"
-    out["source_label"]="Through CTS ConstructConnect"
+    out["enquiry_no"]=f"RMX-REQ-{out['id']:06d}"
+    out["source_label"]="Through RMX ConstructConnect"
     return out
 @app.get("/health")
 def health():return {"ok":True}
@@ -228,17 +228,17 @@ def quick_register(d:QuickRegister):
     with conn() as c:
         existing=c.execute("SELECT id FROM users WHERE phone=%s OR email=%s",(phone,email)).fetchone()
         if existing:
-            return {"ok":True,"message":"You are already registered. CTS will contact you shortly.","id":existing["id"]}
+            return {"ok":True,"message":"You are already registered. RMX will contact you shortly.","id":existing["id"]}
         trial_until=now+SUPPLIER_TRIAL_SECONDS if d.role=="supplier" else 0
         stored_category=d.category if d.role in ("supplier","job_seeker","employer") else ""
         approved=1 if d.role in ("buyer","job_seeker","employer") else 0
         cur=c.execute("INSERT INTO users(email,phone,name,role,password_hash,country,state_region,city,district,postal_code,pin,whatsapp,website,company_type,products_services,target_markets,public_contact,category,service_areas,approved,membership_until,created) VALUES(%s,%s,%s,%s,%s,'India','',%s,'','','',%s,'','','','',FALSE,%s,'',%s,%s,%s) RETURNING id",(email,phone,d.name.strip(),d.role,pwdhash(secrets.token_urlsafe(24)),d.city.strip(),phone,stored_category,approved,trial_until,now))
         member_id=cur.fetchone()["id"]
     messages={
-        "supplier":"Free registration successful. Suppliers receive 30 days free access to matched CTS enquiries.",
-        "buyer":"Buyer registration successful. CTS will contact you shortly.",
-        "job_seeker":"Job-seeker registration successful. CTS will contact you when suitable opportunities are available.",
-        "employer":"Hiring requirement registered. CTS will contact you to collect the vacancy details."
+        "supplier":"Free registration successful. Suppliers receive 30 days free access to matched RMX enquiries.",
+        "buyer":"Buyer registration successful. RMX will contact you shortly.",
+        "job_seeker":"Job-seeker registration successful. RMX will contact you when suitable opportunities are available.",
+        "employer":"Hiring requirement registered. RMX will contact you to collect the vacancy details."
     }
     return {"ok":True,"id":member_id,"message":messages[d.role]}
 
@@ -270,14 +270,14 @@ async def job_seeker_register(
     with conn() as c:
         existing=c.execute("SELECT id,role FROM users WHERE phone=%s OR email=%s ORDER BY id LIMIT 1",(clean_phone,email)).fetchone()
         if existing and existing["role"]!="job_seeker":
-            raise HTTPException(409,"This mobile number is already registered in another category. Please contact CTS to update it.")
+            raise HTTPException(409,"This mobile number is already registered in another category. Please contact RMX to update it.")
         if existing:
             member_id=existing["id"]
             c.execute("UPDATE users SET name=%s,city=%s,category=%s,approved=1 WHERE id=%s",(name,city,category,member_id))
         else:
             member_id=c.execute("INSERT INTO users(email,phone,name,role,password_hash,country,state_region,city,district,postal_code,pin,whatsapp,website,company_type,products_services,target_markets,public_contact,category,service_areas,approved,membership_until,created) VALUES(%s,%s,%s,'job_seeker',%s,'India','',%s,'','','',%s,'','','','',FALSE,%s,'',1,0,%s) RETURNING id",(email,clean_phone,name,pwdhash(secrets.token_urlsafe(24)),city,clean_phone,category,now)).fetchone()["id"]
         c.execute("INSERT INTO job_resumes(user_id,filename,content_type,file_data,file_size,created) VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(user_id) DO UPDATE SET filename=EXCLUDED.filename,content_type=EXCLUDED.content_type,file_data=EXCLUDED.file_data,file_size=EXCLUDED.file_size,created=EXCLUDED.created",(member_id,filename,resume.content_type,data,len(data),now))
-    return {"ok":True,"id":member_id,"message":"Free registration and résumé upload completed. CTS may share your résumé with suitable employers. We will contact you only when a genuine employer response or opportunity is received. Any optional paid placement-support service will be explained separately; payment does not guarantee employment."}
+    return {"ok":True,"id":member_id,"message":"Free registration and résumé upload completed. RMX may share your résumé with suitable employers. We will contact you only when a genuine employer response or opportunity is received. Any optional paid placement-support service will be explained separately; payment does not guarantee employment."}
 
 @app.get("/api/admin/resumes/{user_id}")
 def admin_resume(user_id:int,request:Request):
@@ -307,7 +307,7 @@ def register(d:Register):
             now=int(time.time());trial_until=now+SUPPLIER_TRIAL_SECONDS if d.role=="supplier" else 0
             c.execute("INSERT INTO users(email,phone,name,role,password_hash,country,state_region,city,district,postal_code,pin,whatsapp,website,company_type,products_services,target_markets,public_contact,category,service_areas,approved,membership_until,created) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",(d.email.strip().lower(),phone,d.name.strip(),d.role,pwdhash(d.password),country,d.state_region.strip(),d.city.strip(),d.district.strip(),postal,postal,whatsapp,website,d.company_type.strip(),d.products_services.strip(),d.target_markets.strip(),d.public_contact,d.category if d.role=="supplier" else "",d.service_areas.strip() if d.role=="supplier" else "",1 if d.role=="buyer" else 0,trial_until,now))
         except psycopg.IntegrityError:raise HTTPException(409,"Email or mobile number already registered")
-    return {"ok":True,"message":"Supplier registered with 30 days free access to matched CTS enquiries. Please sign in." if d.role=="supplier" else "Buyer account created successfully. Please sign in to post your requirement."}
+    return {"ok":True,"message":"Supplier registered with 30 days free access to matched RMX enquiries. Please sign in." if d.role=="supplier" else "Buyer account created successfully. Please sign in to post your requirement."}
 @app.post("/api/login")
 def login(d:Login,request:Request):
     with conn() as c:u=c.execute("SELECT * FROM users WHERE email=%s",(d.email.strip().lower(),)).fetchone()
@@ -351,7 +351,7 @@ def post_requirement(d:Requirement,request:Request):
             if supplier["category"]!=d.category:raise HTTPException(400,"Requirement category must match the selected supplier")
         cur=c.execute("INSERT INTO requirements(buyer_id,category,product,quantity,city,district,pin,details,target_supplier_id,created) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",(u["id"],d.category,d.product,d.quantity,d.city,d.district,d.pin,d.details,d.target_supplier_id,int(time.time())))
         itemid=cur.fetchone()["id"]
-        return {"ok":True,"id":itemid,"enquiry_no":f"CTS-REQ-{itemid:06d}","message":f"Requirement registered as CTS-REQ-{itemid:06d}."}
+        return {"ok":True,"id":itemid,"enquiry_no":f"RMX-REQ-{itemid:06d}","message":f"Requirement registered as RMX-REQ-{itemid:06d}."}
 @app.post("/api/requirements/guest")
 def post_guest_requirement(d:GuestRequirement):
     if d.category not in CATS:raise HTTPException(400,"Invalid category")
@@ -372,7 +372,7 @@ def post_guest_requirement(d:GuestRequirement):
             if supplier["category"]!=d.category:raise HTTPException(400,"Requirement category must match the selected supplier")
         cur=c.execute("INSERT INTO requirements(buyer_id,category,product,quantity,city,district,pin,details,target_supplier_id,created) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",(buyer_id,d.category,d.product,d.quantity,d.city,d.district,d.pin,"Voice/guest submission — "+d.details,d.target_supplier_id,now))
         itemid=cur.fetchone()["id"]
-    return {"ok":True,"id":itemid,"enquiry_no":f"CTS-REQ-{itemid:06d}","message":f"Requirement registered as CTS-REQ-{itemid:06d} through CTS ConstructConnect."}
+    return {"ok":True,"id":itemid,"enquiry_no":f"RMX-REQ-{itemid:06d}","message":f"Requirement registered as RMX-REQ-{itemid:06d} through RMX ConstructConnect."}
 @app.get("/api/requirements")
 def requirements(request:Request):
     u=me(request)
@@ -386,7 +386,7 @@ def requirements(request:Request):
 @app.post("/api/quotes")
 def post_quote(d:Quote,request:Request):
     u=role(request,"supplier")
-    if not supplier_access(u):raise HTTPException(403,"Your free trial has ended. Activate membership to respond to CTS enquiries.")
+    if not supplier_access(u):raise HTTPException(403,"Your free trial has ended. Activate membership to respond to RMX enquiries.")
     with conn() as c:
         r=c.execute("SELECT * FROM requirements WHERE id=%s",(d.requirement_id,)).fetchone()
         if not r:raise HTTPException(404,"Requirement not found")
@@ -396,7 +396,7 @@ def post_quote(d:Quote,request:Request):
             c.execute("INSERT INTO quotes(requirement_id,supplier_id,amount,notes,created) VALUES(%s,%s,%s,%s,%s)",(d.requirement_id,u["id"],d.amount,d.notes,int(time.time())))
             c.execute("UPDATE requirements SET status='quotation_received' WHERE id=%s AND status IN ('new_requirement','supplier_matched')",(d.requirement_id,))
         except psycopg.IntegrityError:raise HTTPException(409,"You have already quoted for this requirement")
-    return {"ok":True,"message":f"Quotation submitted through CTS for CTS-REQ-{d.requirement_id:06d}."}
+    return {"ok":True,"message":f"Quotation submitted through RMX for RMX-REQ-{d.requirement_id:06d}."}
 @app.get("/api/quotes/{reqid}")
 def quotes(reqid:int,request:Request):
     u=me(request)
@@ -417,7 +417,7 @@ def accept_quote(quoteid:int,request:Request):
         if q["buyer_id"]!=u["id"]:raise HTTPException(403,"Not your requirement")
         c.execute("UPDATE quotes SET accepted=CASE WHEN id=%s THEN TRUE ELSE FALSE END WHERE requirement_id=%s",(quoteid,q["requirement_id"]))
         c.execute("UPDATE requirements SET status='order_confirmed' WHERE id=%s",(q["requirement_id"],))
-    return {"ok":True,"enquiry_no":f"CTS-REQ-{q['requirement_id']:06d}","message":f"CTS order confirmed for CTS-REQ-{q['requirement_id']:06d}."}
+    return {"ok":True,"enquiry_no":f"RMX-REQ-{q['requirement_id']:06d}","message":f"RMX order confirmed for RMX-REQ-{q['requirement_id']:06d}."}
 @app.post("/api/reviews")
 def create_review(d:Review,request:Request):
     u=role(request,"buyer")
@@ -434,7 +434,7 @@ def supplier_reviews(supplier_id:int):
 @app.post("/api/ads")
 def create_ad(d:Ad,request:Request):
     u=me(request)
-    if u["role"] not in ("supplier","admin"):raise HTTPException(403,"This action requires supplier or CTS admin access")
+    if u["role"] not in ("supplier","admin"):raise HTTPException(403,"This action requires supplier or RMX admin access")
     if d.category not in CATS:raise HTTPException(400,"Invalid category")
     image=None
     if d.image_base64:
@@ -448,7 +448,7 @@ def create_ad(d:Ad,request:Request):
             supplier=c.execute("SELECT id FROM users WHERE role='supplier' AND (LOWER(name) LIKE %s OR LOWER(email)=%s) ORDER BY id LIMIT 1",("%construction therapy%","constructiontherapysolutions@gmail.com")).fetchone()
         if supplier:supplier_id=supplier["id"]
     with conn() as c:c.execute("INSERT INTO ads(supplier_id,headline,category,target_city,target_district,created,image_data,image_type) VALUES(%s,%s,%s,%s,%s,%s,%s,%s)",(supplier_id,d.headline,d.category,d.target_city,d.target_district,int(time.time()),image,d.image_type if image else None))
-    return {"ok":True,"message":"Advertisement submitted for CTS approval"}
+    return {"ok":True,"message":"Advertisement submitted for RMX approval"}
 @app.get("/api/ads")
 def ads(city:str=""):
     with conn() as c:rows=[dict(x) for x in c.execute("SELECT a.id,a.headline,a.category,a.target_city,a.target_district,u.name supplier_name FROM ads a JOIN users u ON u.id=a.supplier_id WHERE a.approved=1 ORDER BY a.id DESC LIMIT 100")]
@@ -474,7 +474,7 @@ def payment_order(d:PaymentOrderIn,request:Request):
         raise HTTPException(502,"Unable to create payment order")
     with conn() as c:
         c.execute("INSERT INTO payments(user_id,provider_order_id,amount_paise,currency,status,created) VALUES(%s,%s,%s,%s,%s,%s)",(u["id"],order["id"],plan["amount_paise"],"INR","created",int(time.time())))
-    return {"key":RAZORPAY_KEY_ID,"order_id":order["id"],"amount":plan["amount_paise"],"currency":"INR","name":"CTS ConstructConnect","description":plan["name"]+" — "+plan["description"],"prefill":{"name":u["name"],"email":u["email"],"contact":u["phone"]}}
+    return {"key":RAZORPAY_KEY_ID,"order_id":order["id"],"amount":plan["amount_paise"],"currency":"INR","name":"RMX ConstructConnect","description":plan["name"]+" — "+plan["description"],"prefill":{"name":u["name"],"email":u["email"],"contact":u["phone"]}}
 
 @app.post("/api/payments/verify")
 def payment_verify(d:PaymentVerify,request:Request):
@@ -552,8 +552,8 @@ def ad_picture(adid:int,request:Request):
 def quick_join_page():
     options="".join(f'<option value="{x}">{x}</option>' for x in CATS)
     job_options="".join(f'<option value="{x}">{x}</option>' for x in JOB_ROLES)
-    return HTMLResponse(f"""<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Free CTS Registration</title><style>
-body{{margin:0;background:#071827;color:#fff;font-family:Arial,sans-serif}}main{{max-width:520px;margin:auto;padding:24px}}.card{{background:#fff;color:#13202b;border-radius:22px;padding:22px;box-shadow:0 18px 55px #0008}}h1{{margin:0 0 8px;color:#ef6c00}}p{{line-height:1.45}}label{{display:block;font-weight:700;margin-top:14px}}input,select,button{{box-sizing:border-box;width:100%;padding:14px;margin-top:6px;border:1px solid #b8c2cc;border-radius:12px;font-size:16px}}button{{background:#ef6c00;color:white;border:0;font-weight:800;margin-top:20px}}.small{{font-size:13px;color:#56616b}}#msg{{font-weight:800;margin-top:16px}}.brand{{text-align:center;margin-bottom:18px}}.free{{display:inline-block;background:#daf5e4;color:#17653a;padding:7px 12px;border-radius:999px;font-weight:800}}</style></head><body><main><div class="brand"><h2>CTS ConstructConnect</h2><span class="free">100% FREE REGISTRATION</span></div><div class="card"><h1>Join in 60 seconds</h1><p>You can speak in your preferred language.<br>Buyers, suppliers, job seekers and employers across the construction industry.</p><form id="f"><label>Name / Company</label><input name="name" required minlength="2"><label>WhatsApp / Mobile</label><input name="phone" required inputmode="tel"><label>I am a</label><select name="role" id="role"><option value="supplier">Supplier / Service Provider</option><option value="buyer">Buyer / Contractor</option><option value="job_seeker">Looking for Job</option><option value="employer">Post a Job / Hiring</option></select><label>City</label><input name="city" required><div id="catwrap"><label id="catlabel">Category</label><select name="category" id="category"><option value="">Select category</option>{options}</select></div><div id="resumewrap" style="display:none"><label>Upload Résumé (PDF, DOC or DOCX — max 5 MB)</label><input type="file" name="resume" id="resume" accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"><div id="jobnotice" style="margin-top:14px;padding:12px;background:#fff4e6;border-radius:10px;font-size:14px;line-height:1.45"><strong>How CTS placement support works</strong><br>Registration is free. CTS may share your résumé with suitable employers and will contact you only after a genuine employer response or opportunity. Any optional paid service will be explained separately. Payment never guarantees a job.<label style="display:flex;gap:9px;align-items:flex-start;font-weight:400"><input type="checkbox" id="jobconsent" style="width:auto;margin-top:3px"> I consent to CTS storing and sharing my résumé with suitable employers for placement assistance.</label></div></div><button>REGISTER FREE</button></form><div id="msg"></div><p class="small">No payment. No password needed. CTS will call to complete your profile. Help: +91 9880137241</p></div></main><script>
+    return HTMLResponse(f"""<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Free RMX Registration</title><style>
+body{{margin:0;background:#071827;color:#fff;font-family:Arial,sans-serif}}main{{max-width:520px;margin:auto;padding:24px}}.card{{background:#fff;color:#13202b;border-radius:22px;padding:22px;box-shadow:0 18px 55px #0008}}h1{{margin:0 0 8px;color:#ef6c00}}p{{line-height:1.45}}label{{display:block;font-weight:700;margin-top:14px}}input,select,button{{box-sizing:border-box;width:100%;padding:14px;margin-top:6px;border:1px solid #b8c2cc;border-radius:12px;font-size:16px}}button{{background:#ef6c00;color:white;border:0;font-weight:800;margin-top:20px}}.small{{font-size:13px;color:#56616b}}#msg{{font-weight:800;margin-top:16px}}.brand{{text-align:center;margin-bottom:18px}}.free{{display:inline-block;background:#daf5e4;color:#17653a;padding:7px 12px;border-radius:999px;font-weight:800}}</style></head><body><main><div class="brand"><h2>RMX ConstructConnect</h2><span class="free">100% FREE REGISTRATION</span></div><div class="card"><h1>Join in 60 seconds</h1><p>You can speak in your preferred language.<br>Buyers, suppliers, job seekers and employers across the construction industry.</p><form id="f"><label>Name / Company</label><input name="name" required minlength="2"><label>WhatsApp / Mobile</label><input name="phone" required inputmode="tel"><label>I am a</label><select name="role" id="role"><option value="supplier">Supplier / Service Provider</option><option value="buyer">Buyer / Contractor</option><option value="job_seeker">Looking for Job</option><option value="employer">Post a Job / Hiring</option></select><label>City</label><input name="city" required><div id="catwrap"><label id="catlabel">Category</label><select name="category" id="category"><option value="">Select category</option>{options}</select></div><div id="resumewrap" style="display:none"><label>Upload Résumé (PDF, DOC or DOCX — max 5 MB)</label><input type="file" name="resume" id="resume" accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"><div id="jobnotice" style="margin-top:14px;padding:12px;background:#fff4e6;border-radius:10px;font-size:14px;line-height:1.45"><strong>How RMX placement support works</strong><br>Registration is free. RMX may share your résumé with suitable employers and will contact you only after a genuine employer response or opportunity. Any optional paid service will be explained separately. Payment never guarantees a job.<label style="display:flex;gap:9px;align-items:flex-start;font-weight:400"><input type="checkbox" id="jobconsent" style="width:auto;margin-top:3px"> I consent to RMX storing and sharing my résumé with suitable employers for placement assistance.</label></div></div><button>REGISTER FREE</button></form><div id="msg"></div><p class="small">No payment. No password needed. RMX will call to complete your profile. Help: +91 9880137241</p></div></main><script>
 const f=document.getElementById('f'),role=document.getElementById('role'),cw=document.getElementById('catwrap'),cat=document.getElementById('category'),catlabel=document.getElementById('catlabel'),rw=document.getElementById('resumewrap'),resume=document.getElementById('resume'),consent=document.getElementById('jobconsent'),msg=document.getElementById('msg');
 const supplierOptions=`<option value="">Select category</option>{options}`;
 const jobOptions=`<option value="">Select job role</option>{job_options}`;
@@ -565,7 +565,7 @@ function updateRoleFields(){{
   else if(role.value==='job_seeker'){{catlabel.textContent='Job Role / Profession';cat.innerHTML=jobOptions;}}
   else{{catlabel.textContent='Position You Are Hiring For';cat.innerHTML=jobOptions;}}
 }}
-role.onchange=updateRoleFields;updateRoleFields(); f.onsubmit=async e=>{{e.preventDefault();msg.textContent='Registering...';try{{let r;if(role.value==='job_seeker'){{const fd=new FormData(f);fd.delete('role');r=await fetch('/api/job-seeker-register',{{method:'POST',body:fd}});}}else{{const d=Object.fromEntries(new FormData(f));delete d.resume;r=await fetch('/api/quick-register',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(d)}});}}const t=await r.text();let j;try{{j=JSON.parse(t)}}catch{{throw Error('Registration service is temporarily unavailable. Please call CTS: +91 9880137241')}}if(!r.ok)throw Error(j.detail||'Please try again');msg.style.color='#147a3d';msg.textContent='✓ '+j.message;f.reset();updateRoleFields();}}catch(x){{msg.style.color='#b3261e';msg.textContent=x.message;}}}};
+role.onchange=updateRoleFields;updateRoleFields(); f.onsubmit=async e=>{{e.preventDefault();msg.textContent='Registering...';try{{let r;if(role.value==='job_seeker'){{const fd=new FormData(f);fd.delete('role');r=await fetch('/api/job-seeker-register',{{method:'POST',body:fd}});}}else{{const d=Object.fromEntries(new FormData(f));delete d.resume;r=await fetch('/api/quick-register',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(d)}});}}const t=await r.text();let j;try{{j=JSON.parse(t)}}catch{{throw Error('Registration service is temporarily unavailable. Please call RMX: +91 9880137241')}}if(!r.ok)throw Error(j.detail||'Please try again');msg.style.color='#147a3d';msg.textContent='✓ '+j.message;f.reset();updateRoleFields();}}catch(x){{msg.style.color='#b3261e';msg.textContent=x.message;}}}};
 </script></body></html>""")
 
 
