@@ -23,7 +23,7 @@ MEMBERSHIP_PLANS={
     "annual":{"name":"Annual Partner","amount_paise":999900,"days":365,"description":"12-month verified supplier membership"},
 }
 SUPPLIER_TRIAL_SECONDS=30*86400
-app=FastAPI(title="RMX Jobs & Careers")
+app=FastAPI(title="CTS ConstructConnect and RMX Jobs & Careers")
 app.add_middleware(GZipMiddleware, minimum_size=500)
 app.add_middleware(SessionMiddleware,secret_key=SECRET,https_only=os.environ.get("CTS_HTTPS","0")=="1",same_site="lax",max_age=86400*7)
 app.mount("/static",StaticFiles(directory=BASE/"static"),name="static")
@@ -210,6 +210,13 @@ def manifest():return FileResponse(BASE/"static"/"manifest.webmanifest",media_ty
 def sw():return FileResponse(BASE/"static"/"sw.js",media_type="text/javascript",headers={"Cache-Control":"no-cache, no-store, must-revalidate"})
 @app.get("/icon.svg")
 def icon():return FileResponse(BASE/"static"/"icon.svg",media_type="image/svg+xml")
+@app.get("/rmx-jobs")
+def rmx_jobs_home():return FileResponse(BASE/"static"/"rmx-jobs.html",headers={"Cache-Control":"no-cache, no-store, must-revalidate"})
+@app.get("/rmx-jobs-manifest.webmanifest")
+def rmx_jobs_manifest():return FileResponse(BASE/"static"/"rmx-jobs-manifest.webmanifest",media_type="application/manifest+json")
+@app.get("/rmx-jobs-icon.svg")
+def rmx_jobs_icon():return FileResponse(BASE/"static"/"rmx-jobs-icon.svg",media_type="image/svg+xml")
+
 @app.get("/api/categories")
 def categories():return CATS
 @app.post("/api/quick-register")
