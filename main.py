@@ -674,28 +674,9 @@ def admin_update_application(application_id:int,new_status:str,request:Request):
 @app.get("/jobs",response_class=HTMLResponse)
 def jobs_page():
     return HTMLResponse("""<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>RMX Jobs & Careers</title><style>
-body{margin:0;background:#071827;color:#13202b;font-family:Arial,sans-serif}main{max-width:900px;margin:auto;padding:20px}
-header{color:white;text-align:center;padding:12px}.panel,.job{background:white;border-radius:16px;padding:18px;margin:14px 0;box-shadow:0 8px 25px #0004}
-.filters{display:grid;grid-template-columns:2fr 1fr 1fr auto;gap:8px}input,button{box-sizing:border-box;padding:12px;border:1px solid #bac4ce;border-radius:10px;font-size:15px}
-button{background:#ef6c00;color:white;border:0;font-weight:800}.meta{color:#56616b}.source{font-size:13px}.apply{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.apply input{flex:1;min-width:200px}
-@media(max-width:650px){.filters{grid-template-columns:1fr}.apply{display:block}.apply input,.apply button{width:100%;margin-top:8px}}
-</style></head><body><main><header><h1>RMX Jobs & Careers</h1><p>Verified opportunities across all industries</p></header>
-<div class="panel filters"><input id="role" placeholder="Job role or skill"><input id="city" placeholder="City"><input id="state" placeholder="State"><button onclick="loadJobs()">SEARCH</button></div>
-<div id="msg" style="color:white;text-align:center"></div><div id="jobs"></div></main><script>
-const esc=s=>String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-async function loadJobs(){
- const q=new URLSearchParams({role:role.value,city:city.value,state_region:state.value});
- const r=await fetch('/api/jobs?'+q);const list=await r.json();jobs.innerHTML='';
- msg.textContent=list.length?list.length+' verified vacancies':'No matching verified vacancies found';
- for(const j of list){const d=document.createElement('div');d.className='job';
- d.innerHTML='<h2>'+esc(j.title)+'</h2><h3>'+esc(j.company)+'</h3><p class="meta">'+esc(j.city)+' '+esc(j.state_region)+' · '+esc(j.experience)+' · '+esc(j.vacancies)+' opening(s)</p><p>'+esc(j.description)+'</p><p class="source">Source: <a target="_blank" rel="noopener noreferrer" href="'+encodeURI(j.source_url)+'">'+esc(j.source_name)+'</a></p><div class="apply"><input inputmode="tel" placeholder="Registered mobile number"><label><input type="checkbox" style="width:auto"> Consent to share my profile and résumé</label><button>APPLY</button></div>';
- const a=d.querySelector('.apply'),p=a.querySelector('input[placeholder]'),c=a.querySelector('input[type=checkbox]'),b=a.querySelector('button');
- b.onclick=async()=>{b.disabled=true;try{const x=await fetch('/api/jobs/'+j.id+'/apply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({phone:p.value,consent:c.checked})});const y=await x.json();alert(y.message||y.detail||'Please try again')}finally{b.disabled=false}};
- jobs.appendChild(d)}
-}
-loadJobs();
-</script></body></html>""")
+<title>RMX Jobs & Careers — Confidential Registration</title><style>
+body{margin:0;background:linear-gradient(135deg,#071827,#0b796b);font-family:Arial,sans-serif;color:#142536;min-height:100vh;display:grid;place-items:center;padding:20px;box-sizing:border-box}.card{max-width:650px;background:#fff;border-radius:24px;padding:32px;box-shadow:0 20px 60px #0006;text-align:center}h1{color:#071827}p{font-size:18px;line-height:1.55}.note{background:#effaf7;border-radius:14px;padding:15px}.btn{display:inline-block;background:#0b796b;color:#fff;text-decoration:none;font-weight:800;padding:15px 25px;border-radius:12px;margin-top:12px}
+</style></head><body><div class="card"><h1>RMX Jobs & Careers</h1><h2>Confidential Candidate Registration</h2><p>Employer and recruitment details are not displayed publicly. Register and upload your résumé. RMX will review your profile and contact you only when a suitable verified opportunity is available or an employer shortlists your résumé.</p><div class="note"><strong>Registration does not guarantee employment.</strong><br>Your contact details and résumé will be shared only for suitable recruitment opportunities with your consent.</div><a class="btn" href="/register">REGISTER & UPLOAD RÉSUMÉ</a></div></body></html>""")
 
 # Keep old bookmarks and shared front-end links working on mobile.
 # Unknown API routes still return a proper 404 instead of the app shell.
