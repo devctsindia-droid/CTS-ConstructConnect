@@ -23,6 +23,7 @@ MEMBERSHIP_PLANS={
     "annual":{"name":"Annual Partner","amount_paise":999900,"days":365,"description":"12-month verified supplier membership"},
 }
 SUPPLIER_TRIAL_SECONDS=30*86400
+CANDIDATE_REGISTRATION_AMOUNT_PAISE=50000
 app=FastAPI(title="CTS ConstructConnect and RMX Jobs & Careers")
 app.add_middleware(GZipMiddleware, minimum_size=500)
 app.add_middleware(SessionMiddleware,secret_key=SECRET,https_only=os.environ.get("CTS_HTTPS","0")=="1",same_site="lax",max_age=86400*7)
@@ -157,6 +158,13 @@ class PaymentVerify(BaseModel):
     razorpay_signature:str
 class PaymentOrderIn(BaseModel):
     plan_id:str=Field(default="starter",max_length=30)
+class CandidatePaymentVerify(BaseModel):
+    candidate_id:int
+    phone:str
+    registration_token:str
+    razorpay_order_id:str
+    razorpay_payment_id:str
+    razorpay_signature:str
 class PublicListingIn(BaseModel):
     name:str=Field(min_length=2,max_length=180)
     phone:str=Field(default="",max_length=30)
@@ -286,7 +294,45 @@ async def job_seeker_register(
         else:
             member_id=c.execute("INSERT INTO users(email,phone,name,role,password_hash,country,state_region,city,district,postal_code,pin,whatsapp,website,company_type,products_services,target_markets,public_contact,category,service_areas,approved,membership_until,created) VALUES(%s,%s,%s,'job_seeker',%s,'India','',%s,'','','',%s,'','','','',FALSE,%s,'',1,0,%s) RETURNING id",(email,clean_phone,name,pwdhash(secrets.token_urlsafe(24)),city,clean_phone,category,now)).fetchone()["id"]
         c.execute("INSERT INTO job_resumes(user_id,filename,content_type,file_data,file_size,created) VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(user_id) DO UPDATE SET filename=EXCLUDED.filename,content_type=EXCLUDED.content_type,file_data=EXCLUDED.file_data,file_size=EXCLUDED.file_size,created=EXCLUDED.created",(member_id,filename,resume.content_type,data,len(data),now))
-    return {"ok":True,"id":member_id,"message":"Free registration and résumé upload completed. RMX may share your résumé with suitable employers. We will contact you only when a genuine employer response or opportunity is received. Any optional paid placement-support service will be explained separately; payment does not guarantee employment."}
+    with conn() as c:
+        paid=c.execute("SELECT 1 FROM payments WHERE user_id=%s AND amount_paise=%s AND status='paid' LIMIT 1",(member_id,CANDIDATE_REGISTRATION_AMOUNT_PAISE)).fetchone()
+    if paid:
+        return {"ok":True,"id":member_id,"paid":True,"message":"Your résumé is updated and your RMX registration payment is already verified."}
+    if not RAZORPAY_KEY_ID or not RAZORPAY_KEY_SECRET:
+        raise HTTPException(503,"Your résumé was uploaded, but the ₹500 payment gateway is temporarily unavailable. Please contact RMX: +91 9880137241")
+    receipt=f"rmx-candidate-{member_id}-{int(time.time())}"
+    try:
+        response=requests.post("https://api.razorpay.com/v1/orders",auth=(RAZORPAY_KEY_ID,RAZORPAY_KEY_SECRET),json={"amount":CANDIDATE_REGISTRATION_AMOUNT_PAISE,"currency":"INR","receipt":receipt,"notes":{"purpose":"candidate_registration","candidate_id":str(member_id)}},timeout=15)
+        response.raise_for_status()
+        order=response.json()
+    except Exception:
+        raise HTTPException(502,"Your résumé was uploaded, but we could not open the ₹500 payment page. Please try again.")
+    with conn() as c:
+        c.execute("INSERT INTO payments(user_id,provider_order_id,amount_paise,currency,status,created) VALUES(%s,%s,%s,'INR','created',%s)",(member_id,order["id"],CANDIDATE_REGISTRATION_AMOUNT_PAISE,int(time.time())))
+    registration_token=hmac.new(SECRET.encode(),f"{member_id}|{clean_phone}|{order['id']}".encode(),hashlib.sha256).hexdigest()
+    return {"ok":True,"id":member_id,"payment_required":True,"registration_token":registration_token,"payment":{"key":RAZORPAY_KEY_ID,"order_id":order["id"],"amount":CANDIDATE_REGISTRATION_AMOUNT_PAISE,"currency":"INR","name":"RMX Jobs & Careers","description":"One-time candidate registration fee","prefill":{"name":name,"contact":clean_phone}},"message":"Résumé uploaded. Complete the ₹500 payment to activate your RMX registration."}
+
+@app.post("/api/job-seeker-payment/verify")
+def job_seeker_payment_verify(d:CandidatePaymentVerify):
+    clean_phone="".join(ch for ch in d.phone if ch.isdigit())
+    expected_token=hmac.new(SECRET.encode(),f"{d.candidate_id}|{clean_phone}|{d.razorpay_order_id}".encode(),hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected_token,d.registration_token):
+        raise HTTPException(400,"Registration verification failed")
+    if not RAZORPAY_KEY_SECRET:
+        raise HTTPException(503,"Payment gateway is temporarily unavailable")
+    expected_signature=hmac.new(RAZORPAY_KEY_SECRET.encode(),f"{d.razorpay_order_id}|{d.razorpay_payment_id}".encode(),hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected_signature,d.razorpay_signature):
+        raise HTTPException(400,"Payment verification failed")
+    now=int(time.time())
+    with conn() as c:
+        candidate=c.execute("SELECT id FROM users WHERE id=%s AND phone=%s AND role='job_seeker'",(d.candidate_id,clean_phone)).fetchone()
+        if not candidate: raise HTTPException(404,"Candidate registration not found")
+        payment=c.execute("SELECT id,status,amount_paise FROM payments WHERE provider_order_id=%s AND user_id=%s",(d.razorpay_order_id,d.candidate_id)).fetchone()
+        if not payment or payment["amount_paise"]!=CANDIDATE_REGISTRATION_AMOUNT_PAISE:
+            raise HTTPException(404,"Registration payment order not found")
+        if payment["status"]!="paid":
+            c.execute("UPDATE payments SET provider_payment_id=%s,status='paid',paid_at=%s WHERE id=%s",(d.razorpay_payment_id,now,payment["id"]))
+    return {"ok":True,"receipt":d.razorpay_payment_id,"message":"₹500 payment verified. Your RMX registration and résumé are now active."}
 
 @app.get("/api/admin/resumes/{user_id}")
 def admin_resume(user_id:int,request:Request):
@@ -562,19 +608,19 @@ def quick_join_page():
     options="".join(f'<option value="{x}">{x}</option>' for x in CATS)
     job_options="".join(f'<option value="{x}">{x}</option>' for x in JOB_ROLES)
     return HTMLResponse(f"""<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Free RMX Registration</title><style>
-body{{margin:0;background:#071827;color:#fff;font-family:Arial,sans-serif}}main{{max-width:520px;margin:auto;padding:24px}}.card{{background:#fff;color:#13202b;border-radius:22px;padding:22px;box-shadow:0 18px 55px #0008}}h1{{margin:0 0 8px;color:#ef6c00}}p{{line-height:1.45}}label{{display:block;font-weight:700;margin-top:14px}}input,select,button{{box-sizing:border-box;width:100%;padding:14px;margin-top:6px;border:1px solid #b8c2cc;border-radius:12px;font-size:16px}}button{{background:#ef6c00;color:white;border:0;font-weight:800;margin-top:20px}}.small{{font-size:13px;color:#56616b}}#msg{{font-weight:800;margin-top:16px}}.brand{{text-align:center;margin-bottom:18px}}.free{{display:inline-block;background:#daf5e4;color:#17653a;padding:7px 12px;border-radius:999px;font-weight:800}}</style></head><body><main><div class="brand"><h2>RMX Jobs & Careers</h2><span class="free">100% FREE REGISTRATION</span></div><div class="card"><h1>Join in 60 seconds</h1><p>You can speak in your preferred language.<br>Buyers, suppliers, job seekers and employers across the construction industry.</p><form id="f"><label>Name / Company</label><input name="name" required minlength="2"><label>WhatsApp / Mobile</label><input name="phone" required inputmode="tel"><label>I am a</label><select name="role" id="role"><option value="supplier">Supplier / Service Provider</option><option value="buyer">Buyer / Contractor</option><option value="job_seeker">Looking for Job</option><option value="employer">Post a Job / Hiring</option></select><label>City</label><input name="city" required><div id="catwrap"><label id="catlabel">Category</label><select name="category" id="category"><option value="">Select category</option>{options}</select></div><div id="resumewrap" style="display:none"><label>Upload Résumé (PDF, DOC or DOCX — max 5 MB)</label><input type="file" name="resume" id="resume" accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"><div id="jobnotice" style="margin-top:14px;padding:12px;background:#fff4e6;border-radius:10px;font-size:14px;line-height:1.45"><strong>How RMX placement support works</strong><br>Registration is free. RMX may share your résumé with suitable employers and will contact you only after a genuine employer response or opportunity. Any optional paid service will be explained separately. Payment never guarantees a job.<label style="display:flex;gap:9px;align-items:flex-start;font-weight:400"><input type="checkbox" id="jobconsent" style="width:auto;margin-top:3px"> I consent to RMX storing and sharing my résumé with suitable employers for placement assistance.</label></div></div><button>REGISTER FREE</button></form><div id="msg"></div><p class="small">No payment. No password needed. RMX will call to complete your profile. Help: +91 9880137241</p></div></main><script>
-const f=document.getElementById('f'),role=document.getElementById('role'),cw=document.getElementById('catwrap'),cat=document.getElementById('category'),catlabel=document.getElementById('catlabel'),rw=document.getElementById('resumewrap'),resume=document.getElementById('resume'),consent=document.getElementById('jobconsent'),msg=document.getElementById('msg');
+body{{margin:0;background:#071827;color:#fff;font-family:Arial,sans-serif}}main{{max-width:520px;margin:auto;padding:24px}}.card{{background:#fff;color:#13202b;border-radius:22px;padding:22px;box-shadow:0 18px 55px #0008}}h1{{margin:0 0 8px;color:#ef6c00}}p{{line-height:1.45}}label{{display:block;font-weight:700;margin-top:14px}}input,select,button{{box-sizing:border-box;width:100%;padding:14px;margin-top:6px;border:1px solid #b8c2cc;border-radius:12px;font-size:16px}}button{{background:#ef6c00;color:white;border:0;font-weight:800;margin-top:20px}}.small{{font-size:13px;color:#56616b}}#msg{{font-weight:800;margin-top:16px}}.brand{{text-align:center;margin-bottom:18px}}.free{{display:inline-block;background:#daf5e4;color:#17653a;padding:7px 12px;border-radius:999px;font-weight:800}}</style></head><body><main><div class="brand"><h2>RMX Jobs & Careers</h2><span class="free" id="feeBadge">REGISTRATION</span></div><div class="card"><h1>Join in 60 seconds</h1><p>You can speak in your preferred language.<br>Buyers, suppliers, job seekers and employers across the construction industry.</p><form id="f"><label>Name / Company</label><input name="name" required minlength="2"><label>WhatsApp / Mobile</label><input name="phone" required inputmode="tel"><label>I am a</label><select name="role" id="role"><option value="supplier">Supplier / Service Provider</option><option value="buyer">Buyer / Contractor</option><option value="job_seeker">Looking for Job</option><option value="employer">Post a Job / Hiring</option></select><label>City</label><input name="city" required><div id="catwrap"><label id="catlabel">Category</label><select name="category" id="category"><option value="">Select category</option>{options}</select></div><div id="resumewrap" style="display:none"><label>Upload Résumé (PDF, DOC or DOCX — max 5 MB)</label><input type="file" name="resume" id="resume" accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"><div id="jobnotice" style="margin-top:14px;padding:12px;background:#fff4e6;border-radius:10px;font-size:14px;line-height:1.45"><strong>How RMX placement support works</strong><br>Registration is free. RMX may share your résumé with suitable employers and will contact you only after a genuine employer response or opportunity. Any optional paid service will be explained separately. Payment never guarantees a job.<label style="display:flex;gap:9px;align-items:flex-start;font-weight:400"><input type="checkbox" id="jobconsent" style="width:auto;margin-top:3px"> I consent to RMX storing and sharing my résumé with suitable employers for placement assistance.</label></div></div><button id="submitBtn">CONTINUE</button></form><div id="msg"></div><p class="small" id="feeNote">Job seekers pay a one-time ₹500 registration fee after résumé upload. Payment does not guarantee employment. Help: +91 9880137241</p></div></main><script src="https://checkout.razorpay.com/v1/checkout.js"></script><script>
+const f=document.getElementById('f'),role=document.getElementById('role'),feeBadge=document.getElementById('feeBadge'),submitBtn=document.getElementById('submitBtn'),cw=document.getElementById('catwrap'),cat=document.getElementById('category'),catlabel=document.getElementById('catlabel'),rw=document.getElementById('resumewrap'),resume=document.getElementById('resume'),consent=document.getElementById('jobconsent'),msg=document.getElementById('msg');
 const supplierOptions=`<option value="">Select category</option>{options}`;
 const jobOptions=`<option value="">Select job role</option>{job_options}`;
 function updateRoleFields(){{
-  rw.style.display=role.value==='job_seeker'?'block':'none';resume.required=role.value==='job_seeker';consent.required=role.value==='job_seeker';
+  const isJobSeeker=role.value==='job_seeker';rw.style.display=isJobSeeker?'block':'none';resume.required=isJobSeeker;consent.required=isJobSeeker;feeBadge.textContent=isJobSeeker?'₹500 ONE-TIME REGISTRATION':'FREE BUSINESS REGISTRATION';submitBtn.textContent=isJobSeeker?'UPLOAD RÉSUMÉ & PAY ₹500':'REGISTER';
   if(role.value==='buyer'){{cw.style.display='none';cat.innerHTML='<option value=""></option>';return;}}
   cw.style.display='block';
   if(role.value==='supplier'){{catlabel.textContent='Business Category';cat.innerHTML=supplierOptions;}}
   else if(role.value==='job_seeker'){{catlabel.textContent='Job Role / Profession';cat.innerHTML=jobOptions;}}
   else{{catlabel.textContent='Position You Are Hiring For';cat.innerHTML=jobOptions;}}
 }}
-const requestedRole=new URLSearchParams(location.search).get('role');if(requestedRole&&[...role.options].some(o=>o.value===requestedRole))role.value=requestedRole;role.onchange=updateRoleFields;updateRoleFields(); f.onsubmit=async e=>{{e.preventDefault();msg.textContent='Registering...';try{{let r;if(role.value==='job_seeker'){{const fd=new FormData(f);fd.delete('role');r=await fetch('/api/job-seeker-register',{{method:'POST',body:fd}});}}else{{const d=Object.fromEntries(new FormData(f));delete d.resume;r=await fetch('/api/quick-register',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(d)}});}}const t=await r.text();let j;try{{j=JSON.parse(t)}}catch{{throw Error('Registration service is temporarily unavailable. Please call RMX: +91 9880137241')}}if(!r.ok)throw Error(j.detail||'Please try again');msg.style.color='#147a3d';msg.textContent='✓ '+j.message;f.reset();updateRoleFields();}}catch(x){{msg.style.color='#b3261e';msg.textContent=x.message;}}}};
+const requestedRole=new URLSearchParams(location.search).get('role');if(requestedRole&&[...role.options].some(o=>o.value===requestedRole))role.value=requestedRole;role.onchange=updateRoleFields;updateRoleFields(); f.onsubmit=async e=>{{e.preventDefault();msg.textContent='Registering...';try{{let r;if(role.value==='job_seeker'){{const fd=new FormData(f);fd.delete('role');r=await fetch('/api/job-seeker-register',{{method:'POST',body:fd}});}}else{{const d=Object.fromEntries(new FormData(f));delete d.resume;r=await fetch('/api/quick-register',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(d)}});}}const t=await r.text();let j;try{{j=JSON.parse(t)}}catch{{throw Error('Registration service is temporarily unavailable. Please call RMX: +91 9880137241')}}if(!r.ok)throw Error(j.detail||'Please try again');if(role.value==='job_seeker'&&j.payment_required){if(typeof Razorpay==='undefined')throw Error('Payment window could not load. Please check your internet and try again.');msg.textContent='Résumé uploaded. Opening ₹500 payment...';const phone=f.phone.value;const options={...j.payment,handler:async function(p){msg.textContent='Verifying payment...';const vr=await fetch('/api/job-seeker-payment/verify',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({candidate_id:j.id,phone,registration_token:j.registration_token,razorpay_order_id:p.razorpay_order_id,razorpay_payment_id:p.razorpay_payment_id,razorpay_signature:p.razorpay_signature})});const v=await vr.json();if(!vr.ok){msg.style.color='#b3261e';msg.textContent=v.detail||'Payment verification failed. Contact RMX with your payment ID.';return}msg.style.color='#147a3d';msg.textContent='✓ '+v.message+' Receipt: '+v.receipt;f.reset();updateRoleFields();},modal:{ondismiss:function(){msg.style.color='#b26a00';msg.textContent='Résumé uploaded, but registration is incomplete until the ₹500 payment is completed.';}}};new Razorpay(options).open();return}msg.style.color='#147a3d';msg.textContent='✓ '+j.message;f.reset();updateRoleFields();}}catch(x){{msg.style.color='#b3261e';msg.textContent=x.message;}}}};
 </script></body></html>""")
 
 
