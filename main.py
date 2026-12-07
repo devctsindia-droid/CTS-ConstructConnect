@@ -290,9 +290,9 @@ async def job_seeker_register(
             raise HTTPException(409,"This mobile number is already registered in another category. Please contact RMX to update it.")
         if existing:
             member_id=existing["id"]
-            c.execute("UPDATE users SET name=%s,city=%s,category=%s,approved=1 WHERE id=%s",(name,city,category,member_id))
+            c.execute("UPDATE users SET name=%s,city=%s,category=%s,approved=0 WHERE id=%s",(name,city,category,member_id))
         else:
-            member_id=c.execute("INSERT INTO users(email,phone,name,role,password_hash,country,state_region,city,district,postal_code,pin,whatsapp,website,company_type,products_services,target_markets,public_contact,category,service_areas,approved,membership_until,created) VALUES(%s,%s,%s,'job_seeker',%s,'India','',%s,'','','',%s,'','','','',FALSE,%s,'',1,0,%s) RETURNING id",(email,clean_phone,name,pwdhash(secrets.token_urlsafe(24)),city,clean_phone,category,now)).fetchone()["id"]
+            member_id=c.execute("INSERT INTO users(email,phone,name,role,password_hash,country,state_region,city,district,postal_code,pin,whatsapp,website,company_type,products_services,target_markets,public_contact,category,service_areas,approved,membership_until,created) VALUES(%s,%s,%s,'job_seeker',%s,'India','',%s,'','','',%s,'','','','',FALSE,%s,'',0,0,%s) RETURNING id",(email,clean_phone,name,pwdhash(secrets.token_urlsafe(24)),city,clean_phone,category,now)).fetchone()["id"]
         c.execute("INSERT INTO job_resumes(user_id,filename,content_type,file_data,file_size,created) VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(user_id) DO UPDATE SET filename=EXCLUDED.filename,content_type=EXCLUDED.content_type,file_data=EXCLUDED.file_data,file_size=EXCLUDED.file_size,created=EXCLUDED.created",(member_id,filename,resume.content_type,data,len(data),now))
     with conn() as c:
         paid=c.execute("SELECT 1 FROM payments WHERE user_id=%s AND amount_paise=%s AND status='paid' LIMIT 1",(member_id,CANDIDATE_REGISTRATION_AMOUNT_PAISE)).fetchone()
@@ -332,6 +332,7 @@ def job_seeker_payment_verify(d:CandidatePaymentVerify):
             raise HTTPException(404,"Registration payment order not found")
         if payment["status"]!="paid":
             c.execute("UPDATE payments SET provider_payment_id=%s,status='paid',paid_at=%s WHERE id=%s",(d.razorpay_payment_id,now,payment["id"]))
+        c.execute("UPDATE users SET approved=1 WHERE id=%s AND role='job_seeker'",(d.candidate_id,))
     return {"ok":True,"receipt":d.razorpay_payment_id,"message":"₹500 payment verified. Your RMX registration and résumé are now active."}
 
 @app.get("/api/admin/resumes/{user_id}")
