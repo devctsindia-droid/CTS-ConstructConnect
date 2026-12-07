@@ -266,8 +266,10 @@ async def job_seeker_register(
     filename=(resume.filename or "").strip()
     ext=Path(filename).suffix.lower()
     allowed_exts={".pdf",".doc",".docx"}
-    allowed_types={"application/pdf","application/msword","application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
-    if ext not in allowed_exts or resume.content_type not in allowed_types:
+    allowed_types={"application/pdf","application/msword","application/vnd.openxmlformats-officedocument.wordprocessingml.document","application/octet-stream","binary/octet-stream"}
+    # Android file pickers often label valid documents as application/octet-stream.
+    # Validate the safe document extension and reject only an explicitly incompatible MIME type.
+    if ext not in allowed_exts or (resume.content_type and resume.content_type not in allowed_types):
         raise HTTPException(400,"Upload résumé as PDF, DOC or DOCX")
     data=await resume.read(5242881)
     if not data: raise HTTPException(400,"The résumé file is empty")
@@ -572,7 +574,7 @@ function updateRoleFields(){{
   else if(role.value==='job_seeker'){{catlabel.textContent='Job Role / Profession';cat.innerHTML=jobOptions;}}
   else{{catlabel.textContent='Position You Are Hiring For';cat.innerHTML=jobOptions;}}
 }}
-role.onchange=updateRoleFields;updateRoleFields(); f.onsubmit=async e=>{{e.preventDefault();msg.textContent='Registering...';try{{let r;if(role.value==='job_seeker'){{const fd=new FormData(f);fd.delete('role');r=await fetch('/api/job-seeker-register',{{method:'POST',body:fd}});}}else{{const d=Object.fromEntries(new FormData(f));delete d.resume;r=await fetch('/api/quick-register',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(d)}});}}const t=await r.text();let j;try{{j=JSON.parse(t)}}catch{{throw Error('Registration service is temporarily unavailable. Please call RMX: +91 9880137241')}}if(!r.ok)throw Error(j.detail||'Please try again');msg.style.color='#147a3d';msg.textContent='✓ '+j.message;f.reset();updateRoleFields();}}catch(x){{msg.style.color='#b3261e';msg.textContent=x.message;}}}};
+const requestedRole=new URLSearchParams(location.search).get('role');if(requestedRole&&[...role.options].some(o=>o.value===requestedRole))role.value=requestedRole;role.onchange=updateRoleFields;updateRoleFields(); f.onsubmit=async e=>{{e.preventDefault();msg.textContent='Registering...';try{{let r;if(role.value==='job_seeker'){{const fd=new FormData(f);fd.delete('role');r=await fetch('/api/job-seeker-register',{{method:'POST',body:fd}});}}else{{const d=Object.fromEntries(new FormData(f));delete d.resume;r=await fetch('/api/quick-register',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(d)}});}}const t=await r.text();let j;try{{j=JSON.parse(t)}}catch{{throw Error('Registration service is temporarily unavailable. Please call RMX: +91 9880137241')}}if(!r.ok)throw Error(j.detail||'Please try again');msg.style.color='#147a3d';msg.textContent='✓ '+j.message;f.reset();updateRoleFields();}}catch(x){{msg.style.color='#b3261e';msg.textContent=x.message;}}}};
 </script></body></html>""")
 
 
@@ -676,7 +678,7 @@ def jobs_page():
     return HTMLResponse("""<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>RMX Jobs & Careers — Confidential Registration</title><style>
 body{margin:0;background:linear-gradient(135deg,#071827,#0b796b);font-family:Arial,sans-serif;color:#142536;min-height:100vh;display:grid;place-items:center;padding:20px;box-sizing:border-box}.card{max-width:650px;background:#fff;border-radius:24px;padding:32px;box-shadow:0 20px 60px #0006;text-align:center}h1{color:#071827}p{font-size:18px;line-height:1.55}.note{background:#effaf7;border-radius:14px;padding:15px}.btn{display:inline-block;background:#0b796b;color:#fff;text-decoration:none;font-weight:800;padding:15px 25px;border-radius:12px;margin-top:12px}
-</style></head><body><div class="card"><h1>RMX Jobs & Careers</h1><h2>Confidential Candidate Registration</h2><p>Employer and recruitment details are not displayed publicly. Register and upload your résumé. RMX will review your profile and contact you only when a suitable verified opportunity is available or an employer shortlists your résumé.</p><div class="note"><strong>Registration does not guarantee employment.</strong><br>Your contact details and résumé will be shared only for suitable recruitment opportunities with your consent.</div><a class="btn" href="/join">REGISTER & UPLOAD RÉSUMÉ</a></div></body></html>""")
+</style></head><body><div class="card"><h1>RMX Jobs & Careers</h1><h2>Confidential Candidate Registration</h2><p>Employer and recruitment details are not displayed publicly. Register and upload your résumé. RMX will review your profile and contact you only when a suitable verified opportunity is available or an employer shortlists your résumé.</p><div class="note"><strong>Registration does not guarantee employment.</strong><br>Your contact details and résumé will be shared only for suitable recruitment opportunities with your consent.</div><a class="btn" href="/join?role=job_seeker">REGISTER & UPLOAD RÉSUMÉ</a></div></body></html>""")
 
 # Keep old bookmarks and shared front-end links working on mobile.
 # Unknown API routes still return a proper 404 instead of the app shell.
