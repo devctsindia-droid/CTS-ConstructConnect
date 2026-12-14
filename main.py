@@ -211,7 +211,7 @@ def requirement_out(row):
 def health():return {"ok":True}
 
 @app.get("/")
-def index():return FileResponse(BASE/"static"/"elite.html",headers={"Cache-Control":"no-cache, no-store, must-revalidate"})
+def index():return FileResponse(BASE/"static"/"rmx-home.html",headers={"Cache-Control":"no-cache, no-store, must-revalidate"})
 @app.get("/manifest.webmanifest")
 def manifest():return FileResponse(BASE/"static"/"manifest.webmanifest",media_type="application/manifest+json")
 @app.get("/sw.js")
@@ -762,13 +762,13 @@ def elite_admin(request:Request):
 def elite_page():return FileResponse(BASE/"static"/"elite.html",headers={"Cache-Control":"no-store"})
 
 @app.get("/marketplace")
-def old_marketplace():return FileResponse(BASE/"static"/"index.html",headers={"Cache-Control":"no-store"})
+def old_marketplace():return FileResponse(BASE/"static"/"rmx-home.html",headers={"Cache-Control":"no-store"})
 
 @app.get("/{full_path:path}", include_in_schema=False)
 def frontend_fallback(full_path: str):
     if full_path == "api" or full_path.startswith("api/"):
         raise HTTPException(404, "API endpoint not found")
     return FileResponse(
-        BASE/"static"/"index.html",
+        BASE/"static"/"rmx-home.html",
         headers={"Cache-Control":"no-cache, no-store, must-revalidate"},
     )
