@@ -764,6 +764,44 @@ def elite_page():return FileResponse(BASE/"static"/"elite.html",headers={"Cache-
 @app.get("/marketplace")
 def old_marketplace():return FileResponse(BASE/"static"/"rmx-home.html",headers={"Cache-Control":"no-store"})
 
+
+class HiringRequest(BaseModel):
+    company:str=Field(min_length=2,max_length=180)
+    contact:str=Field(min_length=2,max_length=180)
+    phone:str=Field(min_length=10,max_length=20)
+    email:str=Field(min_length=5,max_length=180)
+    position:str=Field(min_length=2,max_length=180)
+    city:str=Field(min_length=2,max_length=180)
+    vacancies:int=Field(ge=1,le=10000)
+    details:str=Field(default="",max_length=3000)
+    consent:bool=False
+
+def hiring_table(c):
+    c.execute("""CREATE TABLE IF NOT EXISTS rmx_hiring_requests (
+      code text PRIMARY KEY, company text NOT NULL, contact text NOT NULL,
+      phone text NOT NULL,email text NOT NULL,position text NOT NULL,city text NOT NULL,
+      vacancies integer NOT NULL,details text NOT NULL,created timestamptz DEFAULT now())""")
+
+@app.get("/hiring")
+def hiring_page():return FileResponse(BASE/"static"/"hiring.html",headers={"Cache-Control":"no-store"})
+
+@app.post("/api/hiring-request")
+def hiring_request(d:HiringRequest):
+    if not d.consent or "@" not in d.email or not d.phone.replace("+","").replace(" ","").isdigit():
+        raise HTTPException(400,"Valid contact details and consent required")
+    code="RMX-HR-"+secrets.token_hex(6).upper()
+    with conn() as c:
+        hiring_table(c)
+        c.execute("INSERT INTO rmx_hiring_requests(code,company,contact,phone,email,position,city,vacancies,details) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)",(code,d.company,d.contact,d.phone,d.email,d.position,d.city,d.vacancies,d.details))
+    return {"code":code}
+
+@app.get("/api/admin/hiring-requests")
+def hiring_admin(request:Request):
+    role(request,"admin")
+    with conn() as c:
+        hiring_table(c)
+        return c.execute("SELECT * FROM rmx_hiring_requests ORDER BY created DESC").fetchall()
+
 @app.get("/{full_path:path}", include_in_schema=False)
 def frontend_fallback(full_path: str):
     if full_path == "api" or full_path.startswith("api/"):
