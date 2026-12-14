@@ -211,7 +211,7 @@ def requirement_out(row):
 def health():return {"ok":True}
 
 @app.get("/")
-def index():return FileResponse(BASE/"static"/"index.html",headers={"Cache-Control":"no-cache, no-store, must-revalidate"})
+def index():return FileResponse(BASE/"static"/"elite.html",headers={"Cache-Control":"no-cache, no-store, must-revalidate"})
 @app.get("/manifest.webmanifest")
 def manifest():return FileResponse(BASE/"static"/"manifest.webmanifest",media_type="application/manifest+json")
 @app.get("/sw.js")
@@ -713,6 +713,57 @@ body{margin:0;background:linear-gradient(135deg,#071827,#0b796b);font-family:Ari
 
 # Keep old bookmarks and shared front-end links working on mobile.
 # Unknown API routes still return a proper 404 instead of the app shell.
+
+# RMX Elite 100: separate application records; existing recruitment routes unchanged.
+class EliteApplication(BaseModel):
+    name:str=Field(min_length=2,max_length=100)
+    email:str=Field(min_length=5,max_length=180)
+    phone:str=Field(min_length=10,max_length=20)
+    profession:str=Field(min_length=2,max_length=100)
+    company:str=Field(default="",max_length=180)
+    city:str=Field(min_length=2,max_length=100)
+    consent:bool=False
+    referral:str=Field(default="RMX-FOUNDER",max_length=40)
+
+def elite_table(c):
+    c.execute("""CREATE TABLE IF NOT EXISTS rmx_elite_applications (
+        id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        code text UNIQUE NOT NULL, email text UNIQUE NOT NULL,
+        name text NOT NULL, phone text NOT NULL, profession text NOT NULL,
+        company text NOT NULL, city text NOT NULL, referral text NOT NULL,
+        created timestamptz NOT NULL DEFAULT now())""")
+
+@app.post("/api/elite/apply")
+def elite_apply(d:EliteApplication):
+    if not d.consent or not d.name.strip() or not d.city.strip() or "@" not in d.email or not d.phone.replace("+","").replace(" ","").isdigit():
+        raise HTTPException(400,"Valid details and consent required")
+    if d.referral.strip().upper()!="RMX-FOUNDER":
+        raise HTTPException(400,"Only founder applications are open; partner referrals are not activated")
+    code="RMX-"+secrets.token_hex(6).upper()
+    with conn() as c:
+        elite_table(c)
+        c.execute("SELECT pg_advisory_xact_lock(91827461)")
+        if c.execute("SELECT count(*) AS n FROM rmx_elite_applications").fetchone()["n"]>=100:
+            raise HTTPException(409,"Founding applications are full")
+        row=c.execute("""INSERT INTO rmx_elite_applications(code,email,name,phone,profession,company,city,referral)
+            VALUES(%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(email) DO NOTHING RETURNING code""",
+            (code,d.email.strip().lower(),d.name.strip(),d.phone.strip(),d.profession.strip(),d.company.strip(),d.city.strip(),"RMX-FOUNDER")).fetchone()
+        if not row:raise HTTPException(409,"An application with this email already exists")
+    return {"code":code,"status":"pending review"}
+
+@app.get("/api/admin/elite")
+def elite_admin(request:Request):
+    role(request,"admin")
+    with conn() as c:
+        elite_table(c)
+        return c.execute("SELECT * FROM rmx_elite_applications ORDER BY created DESC").fetchall()
+
+@app.get("/elite")
+def elite_page():return FileResponse(BASE/"static"/"elite.html",headers={"Cache-Control":"no-store"})
+
+@app.get("/marketplace")
+def old_marketplace():return FileResponse(BASE/"static"/"index.html",headers={"Cache-Control":"no-store"})
+
 @app.get("/{full_path:path}", include_in_schema=False)
 def frontend_fallback(full_path: str):
     if full_path == "api" or full_path.startswith("api/"):
