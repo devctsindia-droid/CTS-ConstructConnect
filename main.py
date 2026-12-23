@@ -337,6 +337,34 @@ def register(d:Register):
 def admin_revision(digest):
     return hmac.new(SECRET.encode(),digest.encode(),hashlib.sha256).hexdigest()
 
+class RecoveryEmail(BaseModel):
+    email:str=Field(max_length=200)
+
+@app.post("/api/elite/send-code")
+def email_admin_code(d:RecoveryEmail):
+    key=os.getenv("RMX_RESEND_KEY")
+    sender=os.getenv("RMX_MAIL_FROM")
+    if not key or not sender:
+        raise HTTPException(503,"Automatic email is not connected. Use the code delivered by RMX support.")
+    with conn() as c:
+        user=c.execute("SELECT id,email FROM users WHERE role='admin' AND email=%s",(d.email.strip().lower(),)).fetchone()
+        if not user:return {"ok":True}
+        uid=user["id"]
+        allowed=c.execute("""INSERT INTO elite_mail_limit VALUES(%s,now()) ON CONFLICT(admin_id)
+            DO UPDATE SET last_sent=now() WHERE elite_mail_limit.last_sent<now()-interval '3 minutes' RETURNING admin_id""",(uid,)).fetchone()
+        if not allowed:return {"ok":True}
+        code=secrets.token_hex(16)
+        c.execute("""INSERT INTO rmx_admin_recovery VALUES(%s,%s,now()+interval '15 minutes')
+            ON CONFLICT(admin_id) DO UPDATE SET token_hash=excluded.token_hash,expires=excluded.expires""",(uid,hashlib.sha256(code.encode()).hexdigest()))
+        try:
+            r=requests.post("https://api.resend.com/emails",headers={"Authorization":"Bearer "+key},
+                json={"from":sender,"to":[user["email"]],"subject":"RMX admin password recovery",
+                "text":"Your single-use RMX code expires in 15 minutes. Keep it private. If you did not request this, ignore this email. Code: "+code},timeout=10,allow_redirects=False)
+            if not 200<=r.status_code<300:raise ValueError()
+        except (requests.RequestException,ValueError):
+            raise HTTPException(503,"Delivery failed. Please try later.")
+    return {"ok":True}
+
 class AdminPassword(BaseModel):
     email:str=""
     current:str=Field(default="",max_length=512)
@@ -352,7 +380,7 @@ def save_admin_password(d:AdminPassword,request:Request):
     with conn() as c:
         row=c.execute("SELECT id,password_hash FROM users WHERE email=%s AND role='admin' FOR UPDATE",(email,)).fetchone()
         if d.code:
-            token=hashlib.sha256(d.code.strip().encode()).hexdigest()
+            token=hashlib.sha256(d.code.strip().lower().encode()).hexdigest()
             if not row or not c.execute("DELETE FROM rmx_admin_recovery WHERE admin_id=%s AND token_hash=%s AND expires>now() RETURNING admin_id",(row["id"],token)).fetchone():
                 raise HTTPException(400,"Invalid or expired recovery code")
         elif not row or not checkpwd(d.current,row["password_hash"]):
@@ -819,6 +847,11 @@ def network_desk(request:Request,d:dict):
                 ensure_network(founder or one("SELECT 1 FROM elite_accounts WHERE code=%s AND state='Active'",ref),"Inactive sponsor")
                 ensure_network(one("SELECT count(*) n FROM elite_accounts JOIN rmx_elite_applications USING(code) WHERE referral=%s AND state='Active' AND code<>%s",ref,target)["n"]<(100 if founder else 10),"Partner limit reached")
             c.execute("UPDATE elite_accounts SET state=%s WHERE code=%s",(state,target))
+        elif action=="cost" and admin:
+            sale=field("sale")
+            cost=field("cost")
+            ensure_network(sale.isdigit() and cost.isascii() and cost.isdigit() and len(cost)<=12 and one("SELECT 1 FROM elite_orders WHERE id=%s AND stage='Collected'",int(sale)))
+            c.execute("INSERT INTO elite_costs VALUES(%s,%s) ON CONFLICT(sale) DO UPDATE SET cost=excluded.cost",(int(sale),int(cost)))
         elif action=="paid" and admin:
             ensure_network(one("UPDATE elite_pay SET receipt=%s,paid_at=now() WHERE sale=%s AND code=%s AND receipt IS NULL RETURNING sale",field("receipt"),int(field("sale")),field("target")))
         elif action in ("Quoted","Ordered","Dispatched","Delivered","Collected","Cancelled"):
@@ -841,7 +874,7 @@ def network_desk(request:Request,d:dict):
                 if sum(x["amount"] for x in month)>=500000:
                     for x in month:allocate_network(c,x["id"],o["code"])
         else:ensure_network(action=="view","Access denied")
-        return dict(user=user,admin=admin,
+        return dict(user=user,admin=admin,costs=rows("SELECT sale,cost FROM elite_costs") if admin else [],
             members=rows("SELECT code,name,phone,email,profession,company,city,referral,state,digest IS NOT NULL AS login_ready FROM elite_accounts JOIN rmx_elite_applications USING(code) ORDER BY id DESC") if admin else rows("SELECT code,state FROM elite_accounts JOIN rmx_elite_applications USING(code) WHERE referral=%s",code),
             orders=rows("SELECT * FROM elite_orders WHERE %s OR code=%s ORDER BY id DESC",admin,code),
             pay=rows("SELECT * FROM elite_pay WHERE %s OR code=%s ORDER BY sale DESC",admin,code))
@@ -857,19 +890,20 @@ def elite_admin(request:Request):
 @app.get("/elite",response_class=HTMLResponse)
 def elite_page():
     return HTMLResponse(r"""<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>RMX Elite 100 | Supply chain</title>
-<style>*{box-sizing:border-box}body{margin:0;background:#f0f4f5;color:#153045;font:16px/1.5 system-ui}header{background:#102f40;color:white;padding:22px 5%}b.logo{font:italic 900 26px system-ui;color:#ffbc58}a{color:inherit}header a{float:right;margin:7px}main{max-width:1100px;margin:auto;padding:18px}h1{font-size:clamp(26px,5vw,44px);letter-spacing:-1px;margin:14px 0}article,details{background:white;padding:18px;border:1px solid #d9e2e6;border-radius:14px;margin:12px 0;overflow-wrap:anywhere}summary{cursor:pointer;font-weight:bold}input,select,button{border:1px solid #bdccd2;border-radius:8px;padding:12px;font:inherit;max-width:100%;margin:5px 0}input:not([type=checkbox]),select{width:100%;display:block}button{background:#00655f;color:white;border:none;cursor:pointer;margin-right:5px}button:disabled{opacity:.5}button.alt{background:#e0ebec;color:#133946}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:14px}small{color:#456477}#msg:not(:empty){position:sticky;top:0;background:#ffefcb;padding:12px;z-index:1}strong{color:#00655f}h2{margin:6px 0}nav{display:flex;flex-wrap:wrap}</style>
+<style>*{box-sizing:border-box}body{margin:0;background:#f0f4f5;color:#153045;font:16px/1.5 system-ui}header{background:#102f40;color:white;padding:22px 5%}b.logo{font:italic 900 26px system-ui;color:#ffbc58}a{color:inherit}header a{float:right;margin:7px}main{max-width:1100px;margin:auto;padding:18px}h1{font-size:clamp(26px,5vw,44px);letter-spacing:-1px;margin:14px 0}article,details{background:white;padding:18px;border:1px solid #d9e2e6;border-radius:14px;margin:12px 0;overflow-wrap:anywhere}summary{cursor:pointer;font-weight:bold}input,select,button{border:1px solid #bdccd2;border-radius:8px;padding:12px;font:inherit;max-width:100%;margin:5px 0}input:not([type=checkbox]),select{width:100%;display:block}button{background:#00655f;color:white;border:none;cursor:pointer;margin-right:5px}button:disabled{opacity:.5}button.alt{background:#e0ebec;color:#133946}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:14px}small{color:#456477}#msg:not(:empty){position:sticky;top:0;background:#ffefcb;padding:12px;z-index:1}strong{color:#00655f}h2{margin:6px 0}nav{display:flex;flex-wrap:wrap}@media print{button,nav,details,#msg,header a{display:none}article{border:0}}</style>
 <header><a href="/">Home</a><b class=logo>RMX</b>　ELITE 100<h1>Supply chain network</h1>Construction materials · Machinery · Spares</header>
 <main><div id=msg role=status></div><div id=root></div></main>
 <script>
 const root=document.querySelector('#root'),msg=document.querySelector('#msg'),esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;'),money=v=>'₹'+Number(v).toLocaleString('en-IN',{maximumFractionDigits:2})
 let data,tab='Orders'
 const input=(k,l,t='text',extra='')=>'<label>'+l+'<input required maxlength=220 name="'+k+'" type="'+t+'" '+extra+'></label>',btn=(l,a='')=>'<button '+a+'>'+l+'</button>',form=(a,b,l)=>'<form data-action="'+a+'">'+b+btn(l)+'</form>',hidden=(k,v)=>'<input type=hidden name="'+k+'" value="'+esc(v)+'">',credentials=input('email','Email','email')+input('password','Password','password')
+const mailReady=__MAIL_READY__
 const resetPage=location.pathname==='/elite/admin/reset'
 const passFields='<label>New RMX password (12–128 characters)<input type=password minlength=12 maxlength=128 required autocomplete=new-password name=new_password></label><label>Confirm new password<input type=password required autocomplete=new-password name=confirm></label>'
 const adminPage=resetPage||location.pathname==='/elite/admin'||location.hash==='#admin'
 function home(){
-if(resetPage){root.innerHTML='<article><h2>Reset admin password</h2><p>Open the <a href="https://supabase.com/dashboard/project/ianrghxofduzhlfbmvob/sql/new" target="_blank" rel="noopener">private Supabase SQL Editor ↗</a> as the project owner. Run this query with your admin email.</p><code>select cts_app.issue_admin_code(\'YOUR_EMAIL\');</code><p>Paste the result below within 15 minutes. Keep the code private.</p>'+form('password',input('email','RMX admin email','email')+input('code','One-time recovery code')+passFields,'Reset password')+'<a href="/elite/admin">Back to sign in</a></article>';return}
-if(adminPage){root.innerHTML='<article><h2>Admin sign in</h2>'+form("admin",'<label>Admin email<input type=email required name=email autocomplete=username></label><label>RMX admin password<input required type=password name=password autocomplete=current-password></label><label><input type=checkbox id=showpass> Show password</label><br>',"Open admin dashboard")+'<p>Use your RMX administrator password. Your Gmail password is separate.</p>'+'<p><a href="/elite/admin/reset">Forgot password? Reset admin password</a></p><a href="/elite">Partner login</a></article>';return}
+if(resetPage){root.innerHTML='<article><h2>Reset admin password</h2><p>Enter your RMX email and the latest 32-character code sent to your inbox. The code expires after 15 minutes.</p>'+(mailReady?form('send-code',input('email','Admin email','email'),'Email me a code'):'<small>Automatic email is pending setup. Use the code sent by RMX support.</small>')+form('password',input('email','RMX admin email','email')+input('code','One-time code','text','autocomplete=one-time-code pattern="[a-fA-F0-9]{32}" minlength=32 maxlength=32 title="Paste only the 32 letters and numbers from your email"')+passFields,'Reset password')+'<a href="/elite/admin">Back to sign in</a></article>';return}
+if(adminPage){root.innerHTML='<article><h2>Admin sign in</h2>'+form("admin",'<label>Admin email<input type=email required name=email autocomplete=username></label><label>RMX admin password<input required type=password name=password autocomplete=current-password></label><label><input type=checkbox id=showpass> Show password</label><br><label><input type=checkbox id=remember> Remember email on this device</label><br>',"Open admin dashboard")+'<p>Use your RMX administrator password. Your Gmail password is separate.</p>'+'<p><a href="/elite/admin/reset">Forgot password? Reset admin password</a></p><a href="/elite">Partner login</a></article>';try{let email=localStorage.getItem('rmxAdminEmail');if(email){document.getElementById('remember').checked=true;root.querySelector('input[type=email]').value=email}}catch{}return}
 root.innerHTML='<article><a href="/elite/admin"><strong>Admin sign in →</strong></a></article><div class=grid><article><h2>Apply to join</h2>'+form('apply',input('name','Full name')+input('phone','Mobile','tel')+input('profession','Profession')+'Company (optional)<input name=company>'+input('city','City and state')+input('referral','Sponsor code','text','value="'+esc(new URLSearchParams(location.search).get('ref')||'RMX-FOUNDER')+'"')+credentials+'<small>Use 10 to 128 characters for your new password.</small><p><label><input type=checkbox required name=consent> I agree to RMX storing my application and contacting me. I have permission to participate.</label></p>','Submit application')+'</article><div><article><h2>Partner sign in</h2>'+form('login',credentials,'Open dashboard')+'</article><details '+(location.hash==='#admin'?'open':'')+'><summary>Admin sign in</summary>'+form('admin',credentials,'Open admin dashboard')+'</details><article><b>How it works</b><p>100 founding partners. Each active partner can sponsor up to 10 active members. Submit a requirement, review the supplier quote and track delivery here.</p>No joining fee. No referral payment for registration.</article></div></div>'}
 async function api(path,d){
 let r=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)})
@@ -883,9 +917,10 @@ e.preventDefault();if(["paid","Collected","Cancelled","Ordered","decision"].incl
 msg.textContent='Saving…';e.submitter.disabled=true
 try{
 if(a==='apply'){let j=await api('elite/apply',{...d,consent:true});f.reset();msg.textContent='Pending review. Save your code '+j.code+'. Sign in to check status.';return}
+if(a==='send-code'){await api('elite/send-code',d);msg.textContent='For a registered admin, check your inbox and spam. Allow three minutes before requesting again.';return}
 if(a==='password'){await api('elite/password',d);location.replace('/elite/admin?changed=1');return}
 if(a==='logout'){await api('logout',{});data=null;home()}
-else if(a==='admin'||a==='login'){let j=await api(a==='admin'?'login':'elite/login',d);if(a==='admin'&&j.role!=='admin'){await api('logout',{});throw Error('Admin account required')}tab='Orders';await refresh()}
+else if(a==='admin'||a==='login'){let j=await api(a==='admin'?'login':'elite/login',d);if(a==='admin'&&j.role!=='admin'){await api('logout',{});throw Error('Admin account required')}if(a==='admin'&&adminPage){try{if(document.getElementById('remember').checked)localStorage.setItem('rmxAdminEmail',d.email);else localStorage.removeItem('rmxAdminEmail')}catch{}}tab='Orders';await refresh()}
 else await refresh({...d,action:a})
 msg.textContent=''
 }catch(err){msg.textContent=err.message}finally{e.submitter.disabled=false}}
@@ -894,7 +929,18 @@ let {user:u,admin,members,orders,pay}=data,active=admin||u.state==='Active',sum=
 let html='<div style="float:right">'+form('logout','','Sign out')+'</div><h2>'+(admin?'Admin dashboard':esc(u.name))+'</h2>'+(admin?'All partners':esc(u.code)+' · '+esc(u.state))+'<div class=grid><article>Collected sales · all time<h2>'+money(sum(orders.filter(o=>o.stage==='Collected'),'amount'))+'</h2></article><article>Unpaid commission<h2>'+money(sum(pay.filter(p=>!p.receipt),'paise')/100)+'</h2></article><article>Active '+(admin?'partners':'direct referrals')+'<h2>'+members.filter(m=>m.state==='Active').length+'</h2></article></div>'
 if(admin)html+='<details><summary>Change password</summary>'+form('password',input('current','Current RMX password','password')+passFields,'Save new password')+'</details>'
 if(active&&!admin)html+='<article>Share your invitation link<input readonly onclick="this.select()" value="'+location.origin+'/elite?ref='+esc(u.code)+'"></article>'
-html+='<nav>'+['Orders','Members','Commissions'].map(t=>btn(t,'class="'+(t===tab?'':'alt')+'" data-tab="'+t+'"')).join('')+'</nav>'
+html+='<nav>'+['Orders','Members','Commissions','Reports'].map(t=>btn(t,'class="'+(t===tab?'':'alt')+'" data-tab="'+t+'"')).join('')+'</nav>'
+if(active&&!admin)html+='<a target="_blank" rel="noopener" href="https://wa.me/?text='+encodeURIComponent('Join my RMX supply network '+location.origin+'/elite?ref='+u.code)+'">Share invitation on WhatsApp</a>'
+if(tab==='Reports'){
+const day=x=>new Date(x).toLocaleDateString('sv-SE',{timeZone:'Asia/Kolkata'}),today=day(Date.now()),sales=orders.filter(o=>o.stage==='Collected'),costs=new Map(data.costs.map(x=>[x.sale,x.cost]))
+html+='<article><h2>Sales collected · IST</h2>Today '+money(sum(sales.filter(o=>day(o.settled)===today),'amount'))+' · This month '+money(sum(sales.filter(o=>day(o.settled).slice(0,7)===today.slice(0,7)),'amount'))+'<p>Commission paid '+money(sum(pay.filter(x=>x.receipt),'paise')/100)+' · Total earned '+money(sum(pay,'paise')/100)+'</p>'+btn('Excel CSV','id=csv')+btn('Print / Save PDF','id=print')+'</article>'
+if(admin){
+const complete=sales.every(o=>costs.has(o.id))
+html+='<article><h2>Estimated earnings · all time</h2>'+(complete?money(sum(sales,'amount')-sum(data.costs,'cost')-sum(pay,'paise')/100):'Enter missing costs to calculate earnings.')+'<p>Collected sales less recorded costs and accrued commissions. Include overheads in costs. Exclude commissions.</p>'+sales.map(o=>form('cost',hidden('sale',o.id)+input('cost','RMX-'+o.id+' · Cost in ₹','number','min=0 value="'+(costs.get(o.id)??'')+'"'),'Save cost')).join('')+'</article>'
+let index=new Map(members.map(m=>[m.code,m]))
+html+='<article><h2>Partner network</h2>'+members.length+' registered · '+members.filter(m=>m.state==='Pending').length+' pending'+members.map(m=>{let a=index.get(m.referral),b=index.get(a?.referral);return '<p>'+[m,a,b].filter(Boolean).map(x=>esc(x.name)+' ('+esc(x.code)+')').join(' → ')+'</p>'}).join('')+'</article>'}
+html+='<article><h2>Order statement</h2>'+orders.map(o=>'<p>RMX-'+o.id+' · '+esc(o.stage)+' · '+esc(o.category)+' · '+money(o.amount)+'</p>').join('')+'</article><article><h2>Commission statement</h2>'+pay.map(p=>'<p>RMX-'+p.sale+' · '+esc(p.code)+' · L'+p.tier+' · '+money(p.paise/100)+' · '+(p.receipt?'Paid':'Due')+'</p>').join('')+'</article>'
+}
 if(tab==='Orders'){
 if(active)html+='<details><summary>＋ New requirement</summary>'+form('request',(admin?input('owner','Active partner code'):'')+input('buyer','Buyer / company and authorised contact')+input('location','Delivery city and PIN')+'Category<select name=category>'+['Machinery','Spares','Cement','Steel','GGBS','Fly ash','Aggregates','M-sand','P-sand','RMC','Chemicals','Paints','Hardware','Services','Other'].map(c=>'<option>'+c+'</option>').join('')+'</select>'+input('item','Product, specification and quantity'),'Send to RMX')+'</details>'
 html+=orders.map(o=>{
@@ -904,9 +950,15 @@ return '<article><strong>RMX-'+o.id+' · '+esc(o.stage)+'</strong>　'+money(o.a
 if(tab==='Members')html+=members.map(m=>'<article><strong>'+esc(m.code)+' · '+esc(m.state)+'</strong>'+(admin?'<h2>'+esc(m.name)+'</h2>'+[m.profession,m.company,m.city,m.email,m.phone,'Sponsor '+m.referral].map(esc).join(' · ')+(!m.login_ready?'<p>Legacy application · login setup required</p>':'')+form('decision',hidden('target',m.code)+'<select name=state>'+ (m.state==='Active'?'<option>Suspended</option>':'<option>Active</option><option>Declined</option>')+'</select>','Update status'):'')+'</article>').join('')||'<p>No members yet.</p>'
 if(tab==='Commissions')html+='<article>Monthly threshold per originating partner is ₹5 lakh collected (India time). All qualifying monthly sales earn 2% direct, 1% sponsor and 0.5% next sponsor for active participants. Payments are recorded manually.</article>'+pay.map(p=>'<article><strong>'+money(p.paise/100)+'</strong> · RMX-'+p.sale+' · Level '+p.tier+' · '+esc(p.code)+(p.receipt?' · Paid '+esc(p.receipt):admin?form('paid',hidden('sale',p.sale)+hidden('target',p.code)+input('receipt','Payment reference'),'Record payment'):' · Due')+'</article>').join('')
 root.innerHTML=html}
-document.onclick=e=>{if(e.target.dataset.tab){tab=e.target.dataset.tab;render()}}
+document.onclick=e=>{
+if(e.target.id==='print')window.print()
+if(e.target.id==='csv'){
+let rows=[['Order','Partner','Status','Category','Amount INR','Cost INR','Collection date'],...data.orders.map(o=>[o.id,o.code,o.stage,o.category,o.amount,data.costs.find(c=>c.sale===o.id)?.cost,o.settled]),[],['Order','Partner','Tier','Commission INR','Status'],...data.pay.map(p=>[p.sale,p.code,p.tier,p.paise/100,p.receipt?'Paid':'Due'])]
+let csv=rows.map(r=>r.map(x=>'"'+String(x??'').replace(/^\s*[=+@-]/,"'document.onclick=e=>{if(e.target.dataset.tab)").replaceAll('"','""')+'"').join(',')).join('\r\n')
+let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8'}));a.download='RMX-statement.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000)}
+if(e.target.dataset.tab){tab=e.target.dataset.tab;render()}}
 home();if(location.search==='?changed=1')msg.textContent='Password updated. Sign in with your new password.';if(!resetPage)refresh().catch(e=>{if(e.message!=='Please log in')msg.textContent=e.message})
-</script></html>""",headers={"Cache-Control":"no-store"})
+</script></html>""".replace("__MAIL_READY__", "true" if os.getenv("RMX_RESEND_KEY") and os.getenv("RMX_MAIL_FROM") else "false"),headers={"Cache-Control":"no-store"})
 
 @app.get("/marketplace")
 def old_marketplace():return FileResponse(BASE/"static"/"rmx-home.html",headers={"Cache-Control":"no-store"})
