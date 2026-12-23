@@ -727,29 +727,8 @@ class EliteApplication(BaseModel):
 
     password:str=Field(min_length=10,max_length=128)
 
-def elite_table(c):
-    c.execute("""CREATE TABLE IF NOT EXISTS rmx_elite_applications (
-        id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-        code text UNIQUE NOT NULL, email text UNIQUE NOT NULL,
-        name text NOT NULL, phone text NOT NULL, profession text NOT NULL,
-        company text NOT NULL, city text NOT NULL, referral text NOT NULL,
-        created timestamptz NOT NULL DEFAULT now())""")
-
 def network_db(c):
     c.execute("SELECT pg_advisory_xact_lock(91827461)")
-    elite_table(c)
-    c.execute("""CREATE TABLE IF NOT EXISTS elite_accounts(
-        code text PRIMARY KEY REFERENCES rmx_elite_applications(code), digest text,
-        state text NOT NULL DEFAULT 'Pending')""")
-    c.execute("""CREATE TABLE IF NOT EXISTS elite_orders(
-        id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, code text REFERENCES elite_accounts(code),
-        buyer text, location text, category text, item text, supplier text DEFAULT '',
-        amount bigint DEFAULT 0, stage text DEFAULT 'Requested', invoice text UNIQUE,
-        settled timestamptz, created timestamptz DEFAULT now())""")
-    c.execute("""CREATE TABLE IF NOT EXISTS elite_pay(
-        sale bigint REFERENCES elite_orders(id), code text REFERENCES elite_accounts(code),
-        tier int, paise bigint, receipt text, paid_at timestamptz, PRIMARY KEY(sale,code))""")
-    c.execute("""INSERT INTO elite_accounts(code) SELECT code FROM rmx_elite_applications ON CONFLICT DO NOTHING""")
 
 def ensure_network(ok,msg="Check the entered details"):
     if not ok:raise HTTPException(400,msg)
@@ -855,7 +834,6 @@ def network_desk(request:Request,d:dict):
 def elite_admin(request:Request):
     role(request,"admin")
     with conn() as c:
-        elite_table(c)
         return c.execute("SELECT * FROM rmx_elite_applications ORDER BY created DESC").fetchall()
 
 @app.get("/elite",response_class=HTMLResponse)
@@ -869,6 +847,7 @@ const root=document.querySelector('#root'),msg=document.querySelector('#msg'),es
 let data,tab='Orders'
 const input=(k,l,t='text',extra='')=>'<label>'+l+'<input required maxlength=220 name="'+k+'" type="'+t+'" '+extra+'></label>',btn=(l,a='')=>'<button '+a+'>'+l+'</button>',form=(a,b,l)=>'<form data-action="'+a+'">'+b+btn(l)+'</form>',hidden=(k,v)=>'<input type=hidden name="'+k+'" value="'+esc(v)+'">',credentials=input('email','Email','email')+input('password','Password','password')
 function home(){
+if(location.hash==="#admin"){root.innerHTML='<article><h2>Admin sign in</h2>'+form("admin",credentials,"Open admin dashboard")+'<a href="/elite">Partner login</a></article>';return}
 root.innerHTML='<div class=grid><article><h2>Apply to join</h2>'+form('apply',input('name','Full name')+input('phone','Mobile','tel')+input('profession','Profession')+'Company (optional)<input name=company>'+input('city','City and state')+input('referral','Sponsor code','text','value="'+esc(new URLSearchParams(location.search).get('ref')||'RMX-FOUNDER')+'"')+credentials+'<small>Use 10 to 128 characters for your new password.</small><p><label><input type=checkbox required name=consent> I agree to RMX storing my application and contacting me. I have permission to participate.</label></p>','Submit application')+'</article><div><article><h2>Partner sign in</h2>'+form('login',credentials,'Open dashboard')+'</article><details '+(location.hash==='#admin'?'open':'')+'><summary>Admin sign in</summary>'+form('admin',credentials,'Open admin dashboard')+'</details><article><b>How it works</b><p>100 founding partners. Each active partner can sponsor up to 10 active members. Submit a requirement, review the supplier quote and track delivery here.</p>No joining fee. No referral payment for registration.</article></div></div>'}
 async function api(path,d){
 let r=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)})
@@ -901,7 +880,7 @@ if(tab==='Members')html+=members.map(m=>'<article><strong>'+esc(m.code)+' · '+e
 if(tab==='Commissions')html+='<article>Monthly threshold per originating partner is ₹5 lakh collected (India time). All qualifying monthly sales earn 2% direct, 1% sponsor and 0.5% next sponsor for active participants. Payments are recorded manually.</article>'+pay.map(p=>'<article><strong>'+money(p.paise/100)+'</strong> · RMX-'+p.sale+' · Level '+p.tier+' · '+esc(p.code)+(p.receipt?' · Paid '+esc(p.receipt):admin?form('paid',hidden('sale',p.sale)+hidden('target',p.code)+input('receipt','Payment reference'),'Record payment'):' · Due')+'</article>').join('')
 root.innerHTML=html}
 document.onclick=e=>{if(e.target.dataset.tab){tab=e.target.dataset.tab;render()}}
-home();if(location.hash!=='#admin')refresh().catch(()=>{})
+home();refresh().catch(e=>{if(e.message!=='Please log in')msg.textContent=e.message})
 </script></html>""",headers={"Cache-Control":"no-store"})
 
 @app.get("/marketplace")
