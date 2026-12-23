@@ -59,22 +59,6 @@ def init():
         if email and password and len(password)>=12 and not c.execute("SELECT 1 FROM users WHERE email=%s",(email,)).fetchone():
             c.execute("INSERT INTO users(email,name,role,password_hash,approved,created) VALUES(%s,%s,%s,%s,1,%s)",(email,"RMX Administrator","admin",pwdhash(password),int(time.time())))
 init()
-def reset_admin_password():
-    # Recovery is controlled by the operator's private Render environment.
-    if os.environ.get("CTS_ADMIN_PASSWORD_RESET", "") != "1":
-        return
-    email=os.environ.get("CTS_ADMIN_EMAIL", "").strip().lower()
-    password=os.environ.get("CTS_ADMIN_PASSWORD", "")
-    if not email or len(password)<12:
-        raise RuntimeError("Admin recovery requires an email and password of at least 12 characters")
-    with conn() as c:
-        u=c.execute("SELECT id,password_hash FROM users WHERE email=%s AND role='admin'",(email,)).fetchone()
-        if not u:
-            raise RuntimeError("Admin recovery account not found")
-        if not checkpwd(password,u["password_hash"]):
-            c.execute("UPDATE users SET password_hash=%s WHERE id=%s AND role='admin'",(pwdhash(password),u["id"]))
-reset_admin_password()
-
 def seed_verified_jobs():
     seed_path=BASE/"data"/"verified_jobs_seed_2026-11-28.json"
     if not seed_path.exists(): return
@@ -181,8 +165,10 @@ def me(request):
     uid=request.session.get("uid")
     if not uid:raise HTTPException(401,"Please log in")
     with conn() as c:
-        u=c.execute("SELECT id,email,phone,name,role,country,state_region,city,district,postal_code,pin,whatsapp,website,company_type,products_services,target_markets,public_contact,category,service_areas,approved,membership_until FROM users WHERE id=%s",(uid,)).fetchone()
+        u=c.execute("SELECT password_hash,id,email,phone,name,role,country,state_region,city,district,postal_code,pin,whatsapp,website,company_type,products_services,target_markets,public_contact,category,service_areas,approved,membership_until FROM users WHERE id=%s",(uid,)).fetchone()
     if not u:raise HTTPException(401,"Session expired")
+    digest=u.pop("password_hash")
+    if u["role"]=="admin" and request.session.get("revision")!=admin_revision(digest):raise HTTPException(401,"Please log in")
     return dict(u)
 def role(request,r):
     u=me(request)
@@ -348,11 +334,41 @@ def register(d:Register):
             c.execute("INSERT INTO users(email,phone,name,role,password_hash,country,state_region,city,district,postal_code,pin,whatsapp,website,company_type,products_services,target_markets,public_contact,category,service_areas,approved,membership_until,created) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",(d.email.strip().lower(),phone,d.name.strip(),d.role,pwdhash(d.password),country,d.state_region.strip(),d.city.strip(),d.district.strip(),postal,postal,whatsapp,website,d.company_type.strip(),d.products_services.strip(),d.target_markets.strip(),d.public_contact,d.category if d.role=="supplier" else "",d.service_areas.strip() if d.role=="supplier" else "",1 if d.role=="buyer" else 0,trial_until,now))
         except psycopg.IntegrityError:raise HTTPException(409,"Email or mobile number already registered")
     return {"ok":True,"message":"Supplier registered with 30 days free access to matched RMX enquiries. Please sign in." if d.role=="supplier" else "Buyer account created successfully. Please sign in to post your requirement."}
+def admin_revision(digest):
+    return hmac.new(SECRET.encode(),digest.encode(),hashlib.sha256).hexdigest()
+
+class AdminPassword(BaseModel):
+    email:str=""
+    current:str=Field(default="",max_length=512)
+    code:str=Field(default="",max_length=64)
+    new_password:str=Field(min_length=12,max_length=128)
+    confirm:str
+
+@app.post("/api/elite/password")
+def save_admin_password(d:AdminPassword,request:Request):
+    if d.new_password!=d.confirm or not d.new_password.strip():
+        raise HTTPException(400,"New passwords must match and cannot be blank")
+    email=d.email.strip().lower() if d.code else role(request,"admin")["email"]
+    with conn() as c:
+        row=c.execute("SELECT id,password_hash FROM users WHERE email=%s AND role='admin' FOR UPDATE",(email,)).fetchone()
+        if d.code:
+            token=hashlib.sha256(d.code.strip().encode()).hexdigest()
+            if not row or not c.execute("DELETE FROM rmx_admin_recovery WHERE admin_id=%s AND token_hash=%s AND expires>now() RETURNING admin_id",(row["id"],token)).fetchone():
+                raise HTTPException(400,"Invalid or expired recovery code")
+        elif not row or not checkpwd(d.current,row["password_hash"]):
+            raise HTTPException(400,"Current password is incorrect")
+        if checkpwd(d.new_password,row["password_hash"]):raise HTTPException(400,"Choose a different password")
+        c.execute("UPDATE users SET password_hash=%s WHERE id=%s AND role='admin'",(pwdhash(d.new_password),row["id"]))
+        c.execute("DELETE FROM rmx_admin_recovery WHERE admin_id=%s",(row["id"],))
+    request.session.clear()
+    return {"ok":True}
+
 @app.post("/api/login")
 def login(d:Login,request:Request):
     with conn() as c:u=c.execute("SELECT * FROM users WHERE email=%s",(d.email.strip().lower(),)).fetchone()
     if not u or not checkpwd(d.password,u["password_hash"]):raise HTTPException(401,"Invalid email or password")
     request.session.clear();request.session["uid"]=u["id"]
+    if u["role"]=="admin":request.session["revision"]=admin_revision(u["password_hash"])
     return {"ok":True,"role":u["role"]}
 @app.post("/api/logout")
 def logout(request:Request):request.session.clear();return {"ok":True}
@@ -836,6 +852,7 @@ def elite_admin(request:Request):
     with conn() as c:
         return c.execute("SELECT * FROM rmx_elite_applications ORDER BY created DESC").fetchall()
 
+@app.get("/elite/admin/reset",response_class=HTMLResponse)
 @app.get("/elite/admin",response_class=HTMLResponse)
 @app.get("/elite",response_class=HTMLResponse)
 def elite_page():
@@ -847,9 +864,12 @@ def elite_page():
 const root=document.querySelector('#root'),msg=document.querySelector('#msg'),esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;'),money=v=>'₹'+Number(v).toLocaleString('en-IN',{maximumFractionDigits:2})
 let data,tab='Orders'
 const input=(k,l,t='text',extra='')=>'<label>'+l+'<input required maxlength=220 name="'+k+'" type="'+t+'" '+extra+'></label>',btn=(l,a='')=>'<button '+a+'>'+l+'</button>',form=(a,b,l)=>'<form data-action="'+a+'">'+b+btn(l)+'</form>',hidden=(k,v)=>'<input type=hidden name="'+k+'" value="'+esc(v)+'">',credentials=input('email','Email','email')+input('password','Password','password')
-const adminPage=location.pathname==='/elite/admin'||location.hash==='#admin'
+const resetPage=location.pathname==='/elite/admin/reset'
+const passFields='<label>New RMX password (12–128 characters)<input type=password minlength=12 maxlength=128 required autocomplete=new-password name=new_password></label><label>Confirm new password<input type=password required autocomplete=new-password name=confirm></label>'
+const adminPage=resetPage||location.pathname==='/elite/admin'||location.hash==='#admin'
 function home(){
-if(adminPage){root.innerHTML='<article><h2>Admin sign in</h2>'+form("admin",'<label>Admin email<input type=email required name=email autocomplete=username></label><label>RMX admin password<input required type=password name=password autocomplete=current-password></label><label><input type=checkbox id=showpass> Show password</label><br>',"Open admin dashboard")+'<p>Use your RMX administrator password. Your Gmail password is separate.</p>'+'<a href="/elite">Partner login</a></article>';return}
+if(resetPage){root.innerHTML='<article><h2>Reset admin password</h2><p>Open the <a href="https://supabase.com/dashboard/project/ianrghxofduzhlfbmvob/sql/new" target="_blank" rel="noopener">private Supabase SQL Editor ↗</a> as the project owner. Run this query with your admin email.</p><code>select cts_app.issue_admin_code(\'YOUR_EMAIL\');</code><p>Paste the result below within 15 minutes. Keep the code private.</p>'+form('password',input('email','RMX admin email','email')+input('code','One-time recovery code')+passFields,'Reset password')+'<a href="/elite/admin">Back to sign in</a></article>';return}
+if(adminPage){root.innerHTML='<article><h2>Admin sign in</h2>'+form("admin",'<label>Admin email<input type=email required name=email autocomplete=username></label><label>RMX admin password<input required type=password name=password autocomplete=current-password></label><label><input type=checkbox id=showpass> Show password</label><br>',"Open admin dashboard")+'<p>Use your RMX administrator password. Your Gmail password is separate.</p>'+'<p><a href="/elite/admin/reset">Forgot password? Reset admin password</a></p><a href="/elite">Partner login</a></article>';return}
 root.innerHTML='<article><a href="/elite/admin"><strong>Admin sign in →</strong></a></article><div class=grid><article><h2>Apply to join</h2>'+form('apply',input('name','Full name')+input('phone','Mobile','tel')+input('profession','Profession')+'Company (optional)<input name=company>'+input('city','City and state')+input('referral','Sponsor code','text','value="'+esc(new URLSearchParams(location.search).get('ref')||'RMX-FOUNDER')+'"')+credentials+'<small>Use 10 to 128 characters for your new password.</small><p><label><input type=checkbox required name=consent> I agree to RMX storing my application and contacting me. I have permission to participate.</label></p>','Submit application')+'</article><div><article><h2>Partner sign in</h2>'+form('login',credentials,'Open dashboard')+'</article><details '+(location.hash==='#admin'?'open':'')+'><summary>Admin sign in</summary>'+form('admin',credentials,'Open admin dashboard')+'</details><article><b>How it works</b><p>100 founding partners. Each active partner can sponsor up to 10 active members. Submit a requirement, review the supplier quote and track delivery here.</p>No joining fee. No referral payment for registration.</article></div></div>'}
 async function api(path,d){
 let r=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)})
@@ -863,6 +883,7 @@ e.preventDefault();if(["paid","Collected","Cancelled","Ordered","decision"].incl
 msg.textContent='Saving…';e.submitter.disabled=true
 try{
 if(a==='apply'){let j=await api('elite/apply',{...d,consent:true});f.reset();msg.textContent='Pending review. Save your code '+j.code+'. Sign in to check status.';return}
+if(a==='password'){await api('elite/password',d);location.replace('/elite/admin?changed=1');return}
 if(a==='logout'){await api('logout',{});data=null;home()}
 else if(a==='admin'||a==='login'){let j=await api(a==='admin'?'login':'elite/login',d);if(a==='admin'&&j.role!=='admin'){await api('logout',{});throw Error('Admin account required')}tab='Orders';await refresh()}
 else await refresh({...d,action:a})
@@ -871,6 +892,7 @@ msg.textContent=''
 function render(){
 let {user:u,admin,members,orders,pay}=data,active=admin||u.state==='Active',sum=(arr,k)=>arr.reduce((n,x)=>n+x[k],0)
 let html='<div style="float:right">'+form('logout','','Sign out')+'</div><h2>'+(admin?'Admin dashboard':esc(u.name))+'</h2>'+(admin?'All partners':esc(u.code)+' · '+esc(u.state))+'<div class=grid><article>Collected sales · all time<h2>'+money(sum(orders.filter(o=>o.stage==='Collected'),'amount'))+'</h2></article><article>Unpaid commission<h2>'+money(sum(pay.filter(p=>!p.receipt),'paise')/100)+'</h2></article><article>Active '+(admin?'partners':'direct referrals')+'<h2>'+members.filter(m=>m.state==='Active').length+'</h2></article></div>'
+if(admin)html+='<details><summary>Change password</summary>'+form('password',input('current','Current RMX password','password')+passFields,'Save new password')+'</details>'
 if(active&&!admin)html+='<article>Share your invitation link<input readonly onclick="this.select()" value="'+location.origin+'/elite?ref='+esc(u.code)+'"></article>'
 html+='<nav>'+['Orders','Members','Commissions'].map(t=>btn(t,'class="'+(t===tab?'':'alt')+'" data-tab="'+t+'"')).join('')+'</nav>'
 if(tab==='Orders'){
@@ -883,7 +905,7 @@ if(tab==='Members')html+=members.map(m=>'<article><strong>'+esc(m.code)+' · '+e
 if(tab==='Commissions')html+='<article>Monthly threshold per originating partner is ₹5 lakh collected (India time). All qualifying monthly sales earn 2% direct, 1% sponsor and 0.5% next sponsor for active participants. Payments are recorded manually.</article>'+pay.map(p=>'<article><strong>'+money(p.paise/100)+'</strong> · RMX-'+p.sale+' · Level '+p.tier+' · '+esc(p.code)+(p.receipt?' · Paid '+esc(p.receipt):admin?form('paid',hidden('sale',p.sale)+hidden('target',p.code)+input('receipt','Payment reference'),'Record payment'):' · Due')+'</article>').join('')
 root.innerHTML=html}
 document.onclick=e=>{if(e.target.dataset.tab){tab=e.target.dataset.tab;render()}}
-home();refresh().catch(e=>{if(e.message!=='Please log in')msg.textContent=e.message})
+home();if(location.search==='?changed=1')msg.textContent='Password updated. Sign in with your new password.';if(!resetPage)refresh().catch(e=>{if(e.message!=='Please log in')msg.textContent=e.message})
 </script></html>""",headers={"Cache-Control":"no-store"})
 
 @app.get("/marketplace")
