@@ -836,6 +836,7 @@ def elite_admin(request:Request):
     with conn() as c:
         return c.execute("SELECT * FROM rmx_elite_applications ORDER BY created DESC").fetchall()
 
+@app.get("/elite/admin",response_class=HTMLResponse)
 @app.get("/elite",response_class=HTMLResponse)
 def elite_page():
     return HTMLResponse(r"""<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>RMX Elite 100 | Supply chain</title>
@@ -846,15 +847,17 @@ def elite_page():
 const root=document.querySelector('#root'),msg=document.querySelector('#msg'),esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;'),money=v=>'₹'+Number(v).toLocaleString('en-IN',{maximumFractionDigits:2})
 let data,tab='Orders'
 const input=(k,l,t='text',extra='')=>'<label>'+l+'<input required maxlength=220 name="'+k+'" type="'+t+'" '+extra+'></label>',btn=(l,a='')=>'<button '+a+'>'+l+'</button>',form=(a,b,l)=>'<form data-action="'+a+'">'+b+btn(l)+'</form>',hidden=(k,v)=>'<input type=hidden name="'+k+'" value="'+esc(v)+'">',credentials=input('email','Email','email')+input('password','Password','password')
+const adminPage=location.pathname==='/elite/admin'||location.hash==='#admin'
 function home(){
-if(location.hash==="#admin"){root.innerHTML='<article><h2>Admin sign in</h2>'+form("admin",credentials,"Open admin dashboard")+'<a href="/elite">Partner login</a></article>';return}
-root.innerHTML='<div class=grid><article><h2>Apply to join</h2>'+form('apply',input('name','Full name')+input('phone','Mobile','tel')+input('profession','Profession')+'Company (optional)<input name=company>'+input('city','City and state')+input('referral','Sponsor code','text','value="'+esc(new URLSearchParams(location.search).get('ref')||'RMX-FOUNDER')+'"')+credentials+'<small>Use 10 to 128 characters for your new password.</small><p><label><input type=checkbox required name=consent> I agree to RMX storing my application and contacting me. I have permission to participate.</label></p>','Submit application')+'</article><div><article><h2>Partner sign in</h2>'+form('login',credentials,'Open dashboard')+'</article><details '+(location.hash==='#admin'?'open':'')+'><summary>Admin sign in</summary>'+form('admin',credentials,'Open admin dashboard')+'</details><article><b>How it works</b><p>100 founding partners. Each active partner can sponsor up to 10 active members. Submit a requirement, review the supplier quote and track delivery here.</p>No joining fee. No referral payment for registration.</article></div></div>'}
+if(adminPage){root.innerHTML='<article><h2>Admin sign in</h2>'+form("admin",'<label>Admin email<input type=email required name=email autocomplete=username></label><label>RMX admin password<input required type=password name=password autocomplete=current-password></label><label><input type=checkbox id=showpass> Show password</label><br>',"Open admin dashboard")+'<p>Use your RMX administrator password. Your Gmail password is separate.</p>'+'<a href="/elite">Partner login</a></article>';return}
+root.innerHTML='<article><a href="/elite/admin"><strong>Admin sign in →</strong></a></article><div class=grid><article><h2>Apply to join</h2>'+form('apply',input('name','Full name')+input('phone','Mobile','tel')+input('profession','Profession')+'Company (optional)<input name=company>'+input('city','City and state')+input('referral','Sponsor code','text','value="'+esc(new URLSearchParams(location.search).get('ref')||'RMX-FOUNDER')+'"')+credentials+'<small>Use 10 to 128 characters for your new password.</small><p><label><input type=checkbox required name=consent> I agree to RMX storing my application and contacting me. I have permission to participate.</label></p>','Submit application')+'</article><div><article><h2>Partner sign in</h2>'+form('login',credentials,'Open dashboard')+'</article><details '+(location.hash==='#admin'?'open':'')+'><summary>Admin sign in</summary>'+form('admin',credentials,'Open admin dashboard')+'</details><article><b>How it works</b><p>100 founding partners. Each active partner can sponsor up to 10 active members. Submit a requirement, review the supplier quote and track delivery here.</p>No joining fee. No referral payment for registration.</article></div></div>'}
 async function api(path,d){
 let r=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)})
 let j=await r.json()
 if(!r.ok)throw Error(typeof j.detail==='string'?j.detail:'Check all fields and password length.')
 return j}
-async function refresh(d={}){data=await api('elite/desk',d);render()}
+async function refresh(d={}){data=await api('elite/desk',d);if(adminPage&&!data.admin){home();return}render()}
+document.onchange=e=>{if(e.target.id==='showpass')e.target.form.elements.password.type=e.target.checked?'text':'password'}
 document.onsubmit=async e=>{
 e.preventDefault();if(["paid","Collected","Cancelled","Ordered","decision"].includes(e.target.dataset.action)&&!confirm("Confirm this update?"))return;let f=e.target,a=f.dataset.action,d=Object.fromEntries(new FormData(f))
 msg.textContent='Saving…';e.submitter.disabled=true
