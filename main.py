@@ -725,6 +725,8 @@ class EliteApplication(BaseModel):
     consent:bool=False
     referral:str=Field(default="RMX-FOUNDER",max_length=40)
 
+    password:str=Field(min_length=10,max_length=128)
+
 def elite_table(c):
     c.execute("""CREATE TABLE IF NOT EXISTS rmx_elite_applications (
         id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -733,23 +735,121 @@ def elite_table(c):
         company text NOT NULL, city text NOT NULL, referral text NOT NULL,
         created timestamptz NOT NULL DEFAULT now())""")
 
+def network_db(c):
+    c.execute("SELECT pg_advisory_xact_lock(91827461)")
+    elite_table(c)
+    c.execute("""CREATE TABLE IF NOT EXISTS elite_accounts(
+        code text PRIMARY KEY REFERENCES rmx_elite_applications(code), digest text,
+        state text NOT NULL DEFAULT 'Pending')""")
+    c.execute("""CREATE TABLE IF NOT EXISTS elite_orders(
+        id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, code text REFERENCES elite_accounts(code),
+        buyer text, location text, category text, item text, supplier text DEFAULT '',
+        amount bigint DEFAULT 0, stage text DEFAULT 'Requested', invoice text UNIQUE,
+        settled timestamptz, created timestamptz DEFAULT now())""")
+    c.execute("""CREATE TABLE IF NOT EXISTS elite_pay(
+        sale bigint REFERENCES elite_orders(id), code text REFERENCES elite_accounts(code),
+        tier int, paise bigint, receipt text, paid_at timestamptz, PRIMARY KEY(sale,code))""")
+    c.execute("""INSERT INTO elite_accounts(code) SELECT code FROM rmx_elite_applications ON CONFLICT DO NOTHING""")
+
+def ensure_network(ok,msg="Check the entered details"):
+    if not ok:raise HTTPException(400,msg)
+
 @app.post("/api/elite/apply")
 def elite_apply(d:EliteApplication):
-    if not d.consent or not d.name.strip() or not d.city.strip() or "@" not in d.email or not d.phone.replace("+","").replace(" ","").isdigit():
-        raise HTTPException(400,"Valid details and consent required")
-    if d.referral.strip().upper()!="RMX-FOUNDER":
-        raise HTTPException(400,"Only founder applications are open; partner referrals are not activated")
+    import re
+    ensure_network(d.consent and re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+",d.email.strip()) and re.fullmatch(r"\+?[0-9]{10,15}",d.phone.replace(" ","")) and all(x.strip() for x in (d.name,d.city,d.profession)))
+    ref=d.referral.strip().upper() or "RMX-FOUNDER"
     code="RMX-"+secrets.token_hex(6).upper()
+    digest=pwdhash(d.password)
     with conn() as c:
-        elite_table(c)
-        c.execute("SELECT pg_advisory_xact_lock(91827461)")
-        if c.execute("SELECT count(*) AS n FROM rmx_elite_applications").fetchone()["n"]>=100:
-            raise HTTPException(409,"Founding applications are full")
+        network_db(c)
+        if ref!="RMX-FOUNDER":
+            ensure_network(c.execute("SELECT 1 FROM elite_accounts WHERE code=%s AND state='Active'",(ref,)).fetchone(),"Sponsor must be active")
         row=c.execute("""INSERT INTO rmx_elite_applications(code,email,name,phone,profession,company,city,referral)
             VALUES(%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(email) DO NOTHING RETURNING code""",
-            (code,d.email.strip().lower(),d.name.strip(),d.phone.strip(),d.profession.strip(),d.company.strip(),d.city.strip(),"RMX-FOUNDER")).fetchone()
-        if not row:raise HTTPException(409,"An application with this email already exists")
-    return {"code":code,"status":"pending review"}
+            (code,d.email.strip().lower(),d.name.strip(),d.phone.strip(),d.profession.strip(),d.company.strip(),d.city.strip(),ref)).fetchone()
+        ensure_network(row,"Email already registered. Contact RMX for account access.")
+        c.execute("INSERT INTO elite_accounts(code,digest) VALUES(%s,%s)",(code,digest))
+    return {"code":code}
+
+@app.post("/api/elite/login")
+def network_login(d:Login,request:Request):
+    with conn() as c:
+        network_db(c)
+        row=c.execute("SELECT code,digest FROM elite_accounts JOIN rmx_elite_applications USING(code) WHERE email=%s",(d.email.strip().lower(),)).fetchone()
+    if not row or not checkpwd(d.password,row["digest"]):raise HTTPException(401,"Check your partner email and password")
+    request.session.clear()
+    request.session["partner"]=row["code"]
+    return {"ok":True}
+
+def allocate_network(c,sale,code):
+    # Whole rupees on orders. Each percentage is stored in paise.
+    for level,rate in enumerate((200,100,50),1):
+        member=c.execute("SELECT state,referral FROM elite_accounts JOIN rmx_elite_applications USING(code) WHERE code=%s",(code,)).fetchone()
+        if not member:break
+        if member["state"]=="Active":
+            c.execute("""INSERT INTO elite_pay(sale,code,tier,paise)
+                SELECT id,%s,%s,(amount*%s+50)/100 FROM elite_orders WHERE id=%s ON CONFLICT DO NOTHING""",(code,level,rate,sale))
+        code=member["referral"]
+
+@app.post("/api/elite/desk")
+def network_desk(request:Request,d:dict):
+    code=request.session.get("partner")
+    admin=not code
+    if admin:role(request,"admin")
+    action=d.get("action","view")
+    def field(k):
+        v=d.get(k)
+        ensure_network(isinstance(v,str) and 0<len(v.strip())<=220,"Check "+k)
+        return v.strip()
+    with conn() as c:
+        network_db(c)
+        def one(sql,*args):return c.execute(sql,args).fetchone()
+        def rows(sql,*args):return c.execute(sql,args).fetchall()
+        user=one("SELECT name,state,code FROM elite_accounts JOIN rmx_elite_applications USING(code) WHERE code=%s",code) if code else None
+        if not admin:ensure_network(user,"Sign in again")
+        if action=="request":
+            owner=field("owner") if admin else code
+            ensure_network(one("SELECT 1 FROM elite_accounts WHERE code=%s AND state='Active'",owner),"Active partner required")
+            c.execute("INSERT INTO elite_orders(code,buyer,location,category,item) VALUES(%s,%s,%s,%s,%s)",(owner,field("buyer"),field("location"),field("category"),field("item")))
+        elif action=="decision" and admin:
+            target=field("target")
+            state=field("state")
+            ensure_network(state in ("Active","Declined","Suspended"))
+            m=one("SELECT referral FROM rmx_elite_applications WHERE code=%s",target)
+            ensure_network(m)
+            if state=="Active":
+                ref=m["referral"]
+                founder=ref=="RMX-FOUNDER"
+                ensure_network(founder or one("SELECT 1 FROM elite_accounts WHERE code=%s AND state='Active'",ref),"Inactive sponsor")
+                ensure_network(one("SELECT count(*) n FROM elite_accounts JOIN rmx_elite_applications USING(code) WHERE referral=%s AND state='Active' AND code<>%s",ref,target)["n"]<(100 if founder else 10),"Partner limit reached")
+            c.execute("UPDATE elite_accounts SET state=%s WHERE code=%s",(state,target))
+        elif action=="paid" and admin:
+            ensure_network(one("UPDATE elite_pay SET receipt=%s,paid_at=now() WHERE sale=%s AND code=%s AND receipt IS NULL RETURNING sale",field("receipt"),int(field("sale")),field("target")))
+        elif action in ("Quoted","Ordered","Dispatched","Delivered","Collected","Cancelled"):
+            oid=int(field("sale"))
+            o=one("SELECT * FROM elite_orders WHERE id=%s",oid)
+            ensure_network(o and (admin or user["state"]=="Active" and o["code"]==code and action in ("Ordered","Cancelled")))
+            stages={"Requested":"Quoted","Quoted":"Ordered","Ordered":"Dispatched","Dispatched":"Delivered","Delivered":"Collected"}
+            ensure_network(stages.get(o["stage"])==action or action=="Cancelled" and o["stage"] in ("Requested","Quoted"),"Order has changed. Refresh the page.")
+            if action=="Quoted":
+                a=field("amount")
+                ensure_network(a.isascii() and a.isdigit() and 0<int(a)<=100000000000,"Enter whole rupees")
+                c.execute("UPDATE elite_orders SET amount=%s,supplier=%s WHERE id=%s",(int(a),field("supplier"),oid))
+            c.execute("UPDATE elite_orders SET stage=%s WHERE id=%s",(action,oid))
+            if action=="Collected":
+                inv=field("invoice").upper()
+                ensure_network(not one("SELECT 1 FROM elite_orders WHERE invoice=%s",inv),"Duplicate invoice reference")
+                c.execute("UPDATE elite_orders SET settled=now(),invoice=%s WHERE id=%s",(inv,oid))
+                month=rows("""SELECT id,amount FROM elite_orders WHERE code=%s AND
+                    date_trunc('month',settled AT TIME ZONE 'Asia/Kolkata')=date_trunc('month',now() AT TIME ZONE 'Asia/Kolkata') ORDER BY id""",o["code"])
+                if sum(x["amount"] for x in month)>=500000:
+                    for x in month:allocate_network(c,x["id"],o["code"])
+        else:ensure_network(action=="view","Access denied")
+        return dict(user=user,admin=admin,
+            members=rows("SELECT code,name,phone,email,profession,company,city,referral,state,digest IS NOT NULL AS login_ready FROM elite_accounts JOIN rmx_elite_applications USING(code) ORDER BY id DESC") if admin else rows("SELECT code,state FROM elite_accounts JOIN rmx_elite_applications USING(code) WHERE referral=%s",code),
+            orders=rows("SELECT * FROM elite_orders WHERE %s OR code=%s ORDER BY id DESC",admin,code),
+            pay=rows("SELECT * FROM elite_pay WHERE %s OR code=%s ORDER BY sale DESC",admin,code))
 
 @app.get("/api/admin/elite")
 def elite_admin(request:Request):
@@ -758,8 +858,51 @@ def elite_admin(request:Request):
         elite_table(c)
         return c.execute("SELECT * FROM rmx_elite_applications ORDER BY created DESC").fetchall()
 
-@app.get("/elite")
-def elite_page():return FileResponse(BASE/"static"/"elite.html",headers={"Cache-Control":"no-store"})
+@app.get("/elite",response_class=HTMLResponse)
+def elite_page():
+    return HTMLResponse(r"""<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>RMX Elite 100 | Supply chain</title>
+<style>*{box-sizing:border-box}body{margin:0;background:#f0f4f5;color:#153045;font:16px/1.5 system-ui}header{background:#102f40;color:white;padding:22px 5%}b.logo{font:italic 900 26px system-ui;color:#ffbc58}a{color:inherit}header a{float:right;margin:7px}main{max-width:1100px;margin:auto;padding:18px}h1{font-size:clamp(26px,5vw,44px);letter-spacing:-1px;margin:14px 0}article,details{background:white;padding:18px;border:1px solid #d9e2e6;border-radius:14px;margin:12px 0;overflow-wrap:anywhere}summary{cursor:pointer;font-weight:bold}input,select,button{border:1px solid #bdccd2;border-radius:8px;padding:12px;font:inherit;max-width:100%;margin:5px 0}input:not([type=checkbox]),select{width:100%;display:block}button{background:#00655f;color:white;border:none;cursor:pointer;margin-right:5px}button:disabled{opacity:.5}button.alt{background:#e0ebec;color:#133946}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:14px}small{color:#456477}#msg:not(:empty){position:sticky;top:0;background:#ffefcb;padding:12px;z-index:1}strong{color:#00655f}h2{margin:6px 0}nav{display:flex;flex-wrap:wrap}</style>
+<header><a href="/">Home</a><b class=logo>RMX</b>　ELITE 100<h1>Supply chain network</h1>Construction materials · Machinery · Spares</header>
+<main><div id=msg role=status></div><div id=root></div></main>
+<script>
+const root=document.querySelector('#root'),msg=document.querySelector('#msg'),esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;'),money=v=>'₹'+Number(v).toLocaleString('en-IN',{maximumFractionDigits:2})
+let data,tab='Orders'
+const input=(k,l,t='text',extra='')=>'<label>'+l+'<input required maxlength=220 name="'+k+'" type="'+t+'" '+extra+'></label>',btn=(l,a='')=>'<button '+a+'>'+l+'</button>',form=(a,b,l)=>'<form data-action="'+a+'">'+b+btn(l)+'</form>',hidden=(k,v)=>'<input type=hidden name="'+k+'" value="'+esc(v)+'">',credentials=input('email','Email','email')+input('password','Password','password')
+function home(){
+root.innerHTML='<div class=grid><article><h2>Apply to join</h2>'+form('apply',input('name','Full name')+input('phone','Mobile','tel')+input('profession','Profession')+'Company (optional)<input name=company>'+input('city','City and state')+input('referral','Sponsor code','text','value="'+esc(new URLSearchParams(location.search).get('ref')||'RMX-FOUNDER')+'"')+credentials+'<small>Use 10 to 128 characters for your new password.</small><p><label><input type=checkbox required name=consent> I agree to RMX storing my application and contacting me. I have permission to participate.</label></p>','Submit application')+'</article><div><article><h2>Partner sign in</h2>'+form('login',credentials,'Open dashboard')+'</article><details '+(location.hash==='#admin'?'open':'')+'><summary>Admin sign in</summary>'+form('admin',credentials,'Open admin dashboard')+'</details><article><b>How it works</b><p>100 founding partners. Each active partner can sponsor up to 10 active members. Submit a requirement, review the supplier quote and track delivery here.</p>No joining fee. No referral payment for registration.</article></div></div>'}
+async function api(path,d){
+let r=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)})
+let j=await r.json()
+if(!r.ok)throw Error(typeof j.detail==='string'?j.detail:'Check all fields and password length.')
+return j}
+async function refresh(d={}){data=await api('elite/desk',d);render()}
+document.onsubmit=async e=>{
+e.preventDefault();if(["paid","Collected","Cancelled","Ordered","decision"].includes(e.target.dataset.action)&&!confirm("Confirm this update?"))return;let f=e.target,a=f.dataset.action,d=Object.fromEntries(new FormData(f))
+msg.textContent='Saving…';e.submitter.disabled=true
+try{
+if(a==='apply'){let j=await api('elite/apply',{...d,consent:true});f.reset();msg.textContent='Pending review. Save your code '+j.code+'. Sign in to check status.';return}
+if(a==='logout'){await api('logout',{});data=null;home()}
+else if(a==='admin'||a==='login'){let j=await api(a==='admin'?'login':'elite/login',d);if(a==='admin'&&j.role!=='admin'){await api('logout',{});throw Error('Admin account required')}tab='Orders';await refresh()}
+else await refresh({...d,action:a})
+msg.textContent=''
+}catch(err){msg.textContent=err.message}finally{e.submitter.disabled=false}}
+function render(){
+let {user:u,admin,members,orders,pay}=data,active=admin||u.state==='Active',sum=(arr,k)=>arr.reduce((n,x)=>n+x[k],0)
+let html='<div style="float:right">'+form('logout','','Sign out')+'</div><h2>'+(admin?'Admin dashboard':esc(u.name))+'</h2>'+(admin?'All partners':esc(u.code)+' · '+esc(u.state))+'<div class=grid><article>Collected sales · all time<h2>'+money(sum(orders.filter(o=>o.stage==='Collected'),'amount'))+'</h2></article><article>Unpaid commission<h2>'+money(sum(pay.filter(p=>!p.receipt),'paise')/100)+'</h2></article><article>Active '+(admin?'partners':'direct referrals')+'<h2>'+members.filter(m=>m.state==='Active').length+'</h2></article></div>'
+if(active&&!admin)html+='<article>Share your invitation link<input readonly onclick="this.select()" value="'+location.origin+'/elite?ref='+esc(u.code)+'"></article>'
+html+='<nav>'+['Orders','Members','Commissions'].map(t=>btn(t,'class="'+(t===tab?'':'alt')+'" data-tab="'+t+'"')).join('')+'</nav>'
+if(tab==='Orders'){
+if(active)html+='<details><summary>＋ New requirement</summary>'+form('request',(admin?input('owner','Active partner code'):'')+input('buyer','Buyer / company and authorised contact')+input('location','Delivery city and PIN')+'Category<select name=category>'+['Machinery','Spares','Cement','Steel','GGBS','Fly ash','Aggregates','M-sand','P-sand','RMC','Chemicals','Paints','Hardware','Services','Other'].map(c=>'<option>'+c+'</option>').join('')+'</select>'+input('item','Product, specification and quantity'),'Send to RMX')+'</details>'
+html+=orders.map(o=>{
+let next={Requested:'Quoted',Quoted:'Ordered',Ordered:'Dispatched',Dispatched:'Delivered',Delivered:'Collected'}[o.stage],id=hidden('sale',o.id)
+return '<article><strong>RMX-'+o.id+' · '+esc(o.stage)+'</strong>　'+money(o.amount)+'<h2>'+esc(o.category)+' · '+esc(o.item)+'</h2>'+[o.buyer,o.location,o.code,o.supplier,o.invoice].filter(Boolean).map(esc).join(' · ')+'<br><small>'+new Date(o.created).toLocaleDateString('en-IN')+'</small>'+
+(next&&(admin||active&&next==='Ordered')?form(next,id+(next==='Quoted'?input('supplier','Supplier and terms')+input('amount','Total quote ₹','number','min=1'):next==='Collected'?input('invoice','Unique invoice reference after full collection'):''),{Quoted:'Issue quotation',Ordered:'Confirm order',Dispatched:'Mark dispatched',Delivered:'Confirm delivery',Collected:'Confirm full collection'}[next]):'')+(['Requested','Quoted'].includes(o.stage)?form('Cancelled',id,'Cancel request'):'')+'</article>'}).join('')||'<p>No orders yet.</p>'}
+if(tab==='Members')html+=members.map(m=>'<article><strong>'+esc(m.code)+' · '+esc(m.state)+'</strong>'+(admin?'<h2>'+esc(m.name)+'</h2>'+[m.profession,m.company,m.city,m.email,m.phone,'Sponsor '+m.referral].map(esc).join(' · ')+(!m.login_ready?'<p>Legacy application · login setup required</p>':'')+form('decision',hidden('target',m.code)+'<select name=state>'+ (m.state==='Active'?'<option>Suspended</option>':'<option>Active</option><option>Declined</option>')+'</select>','Update status'):'')+'</article>').join('')||'<p>No members yet.</p>'
+if(tab==='Commissions')html+='<article>Monthly threshold per originating partner is ₹5 lakh collected (India time). All qualifying monthly sales earn 2% direct, 1% sponsor and 0.5% next sponsor for active participants. Payments are recorded manually.</article>'+pay.map(p=>'<article><strong>'+money(p.paise/100)+'</strong> · RMX-'+p.sale+' · Level '+p.tier+' · '+esc(p.code)+(p.receipt?' · Paid '+esc(p.receipt):admin?form('paid',hidden('sale',p.sale)+hidden('target',p.code)+input('receipt','Payment reference'),'Record payment'):' · Due')+'</article>').join('')
+root.innerHTML=html}
+document.onclick=e=>{if(e.target.dataset.tab){tab=e.target.dataset.tab;render()}}
+home();if(location.hash!=='#admin')refresh().catch(()=>{})
+</script></html>""",headers={"Cache-Control":"no-store"})
 
 @app.get("/marketplace")
 def old_marketplace():return FileResponse(BASE/"static"/"rmx-home.html",headers={"Cache-Control":"no-store"})
