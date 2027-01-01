@@ -40,9 +40,9 @@ if(item)panel.querySelector('form').insertAdjacentHTML('beforeend','<input type=
 }
 function render(){
 let rows=list.filter(x=>(!$('locationFilter').value||x.area===$('locationFilter').value)&&x.acres>=+$('minAcres').value&&x.acres<=($('maxAcres').value||500)&&x.lakhs<=($('budget').value||Infinity))
-results.innerHTML=rows.map(x=>`<article>${x.photo?'<img loading=lazy src="'+esc(x.photo)+'" alt="Estate photo">':''}<h3>${esc(x.area)} · ${x.acres} acres</h3>RMX #${x.id} · ₹${x.lakhs} lakh total<p>${esc(x.description)}</p><div class=row><button onclick="openForm('Visit',${x.id})">Request visit</button><a href="https://wa.me/917899425277?text=Enquiry%20about%20RMX%20estate%20${x.id}">WhatsApp</a>${media(x)}</div></article>`).join('')||'<article><h3>'+(list.length?'No matching estates':'No estates published yet')+'</h3><button onclick="openForm(\'Buyer\')">Share your requirements</button></article>'}
+results.innerHTML=rows.map(x=>`<article id="property-${x.id}">${x.video?.endsWith('.mp4')?'<video controls playsinline preload="none" style="width:100%;max-height:460px;background:#092f21;border-radius:8px" poster="'+esc(x.photo)+'" src="'+esc(x.video)+'"></video>':x.photo?'<img loading=lazy src="'+esc(x.photo)+'" alt="Estate photo">':''}<h3>${esc(x.area)} · ${x.acres} acres</h3><b>Property No. ${x.id}</b> · ₹${Number(x.lakhs)===100?"1 crore":x.lakhs+" lakh"} total<p>${esc(x.description)}</p><div class=row><button onclick="openForm('Visit',${x.id})">Request visit</button><a href="https://wa.me/917899425277?text=Enquiry%20about%20RMX%20estate%20${x.id}">WhatsApp</a>${media(x)}</div></article>`).join('')||'<article><h3>'+(list.length?'No matching estates':'No estates published yet')+'</h3><button onclick="openForm(\'Buyer\')">Share your requirements</button></article>'}
 function media(x){return ['photo','video'].map(k=>x[k]?'<a target=_blank rel=noopener href="'+esc(x[k])+'">View '+k+'</a>':'').join(' ')}
-async function refresh(){try{list=await api('green');render()}catch{results.textContent='Listings unavailable. Please call 7899425277.'}}
+async function refresh(){try{list=await api('green');render();if(/^#property-\d+$/.test(location.hash))$(location.hash.slice(1))?.scrollIntoView()}catch{results.textContent='Listings unavailable. Please call 7899425277.'}}
 $('browse').oninput=render;refresh()
 async function admin(){
 let rows
