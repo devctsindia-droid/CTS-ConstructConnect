@@ -8,7 +8,7 @@ class Entry(BaseModel):
     kind:Literal['Buyer','Owner','Partner','Visit']
     person:str=Field(min_length=2,max_length=100)
     phone:str=Field(pattern=r'^[6-9][0-9]{9}$')
-    area:Literal['Chikkamagaluru','Sakleshpur','Coorg']
+    area:Literal['Chikkamagaluru','Sakleshpur','Coorg','Dakshina Kannada']
     acres:float|None=Field(None,ge=1,le=500)
     lakhs:float|None=Field(None,gt=0,le=1000000)
     details:str=Field(default='',max_length=900)
