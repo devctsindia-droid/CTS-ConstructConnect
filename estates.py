@@ -23,12 +23,6 @@ class Decision(BaseModel):
     fee:float=Field(default=0,ge=0,le=100000000)
 
 def install(app,conn,role):
-    def setup(c):
-        c.execute("""CREATE TABLE IF NOT EXISTS green_requests(
-        id bigserial PRIMARY KEY, created timestamptz DEFAULT now(), kind text,person text,phone text,
-        area text, acres numeric, lakhs numeric, details text, photo text, video text,
-        visit date, estate bigint, status text DEFAULT 'New',description text DEFAULT '',fee numeric DEFAULT 0)""")
-
     @app.post('/api/green')
     def register(d:Entry):
         if not d.person.strip() or (d.kind=='Owner' and not (d.acres and d.lakhs)):
@@ -39,7 +33,6 @@ def install(app,conn,role):
             if url and (url.scheme!='https' or url.username or url.password):
                 raise HTTPException(422,'Use public HTTPS links.')
         with conn() as c:
-            setup(c)
             if d.estate is not None and not c.execute("SELECT id FROM green_requests WHERE id=%s AND status='Published' AND area=%s",(d.estate,d.area)).fetchone():
                 raise HTTPException(409,'Listing unavailable. Refresh the page.')
             return c.execute("""INSERT INTO green_requests(kind,person,phone,area,acres,lakhs,details,photo,video,visit,estate)
@@ -49,14 +42,12 @@ def install(app,conn,role):
     @app.get('/api/green')
     def listings():
         with conn() as c:
-            setup(c)
             return c.execute("SELECT id,area,acres,lakhs,description,photo,video FROM green_requests WHERE kind='Owner' AND status='Published' ORDER BY id DESC").fetchall()
 
     @app.get('/api/green/admin')
     def dashboard(request:Request):
         role(request,'admin')
         with conn() as c:
-            setup(c)
             return c.execute('SELECT * FROM green_requests ORDER BY id DESC').fetchall()
 
     @app.post('/api/green/admin/{key}')
